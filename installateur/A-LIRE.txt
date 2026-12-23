@@ -1,0 +1,30 @@
+Anyx, convertisseur de fichiers
+================================
+
+Installer
+---------
+1. Double-clique sur « Installer Anyx ».
+2. Windows peut afficher « Windows a protégé votre ordinateur ».
+   C'est normal : l'installateur n'est pas signé, car un certificat de signature est payant.
+   Clique sur « Informations complémentaires », puis sur « Exécuter quand même ».
+3. Clique sur « Installer ». C'est tout : Anyx s'ouvre tout seul quelques secondes plus tard.
+   Pas de mot de passe administrateur, et un raccourci Anyx t'attend sur le Bureau.
+
+Rien d'autre à télécharger : Anyx convertit images, vidéos, sons, PDF et documents tout seul.
+Si LibreOffice (gratuit) est installé, Anyx s'en sert pour une meilleure mise en page des
+documents. Ce n'est pas obligatoire.
+
+Désinstaller
+------------
+Paramètres > Applications > Applications installées > Anyx > Désinstaller.
+Anyx et ses réglages sont retirés. Tes fichiers convertis restent où ils sont.
+
+Vie privée
+----------
+Tout se passe sur ton ordinateur : aucun fichier n'est envoyé sur Internet.
+Pas de compte, pas de statistiques, pas de publicité.
+
+Licences
+--------
+Anyx est un logiciel libre sous licence GPL 3. Il contient FFmpeg (GPL 3) et d'autres
+logiciels libres : la liste et leurs licences sont dans « À propos » > « Voir les licences ».

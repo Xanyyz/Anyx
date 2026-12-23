@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Fichiers et réglages de Claude (assistant de code), propres à chaque machine
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.mcp.json
+
+# FFmpeg et ses textes : copiés par installateur/construire.py
+installateur/ressources/ffmpeg/
+# Fabriqués par installateur/construire.py (à publier à part, par exemple dans une release)
+/Installer Anyx.exe
+/A-LIRE.txt

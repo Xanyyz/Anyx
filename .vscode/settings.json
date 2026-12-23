@@ -1,0 +1,14 @@
+{
+  // Cache dans l'explorateur de VS Code ce qui n'est utile qu'à la machine :
+  // l'environnement Python, les fichiers de construction et les caches.
+  // Pour tout revoir, supprime ce bloc « files.exclude ».
+  "files.exclude": {
+    ".venv": true,
+    "build": true,
+    ".vscode": true,
+    "**/__pycache__": true,
+    "**/.pytest_cache": true,
+    "**/.ruff_cache": true
+  },
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe"
+}

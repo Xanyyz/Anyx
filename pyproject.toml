@@ -1,0 +1,22 @@
+[project]
+name = "anyx"
+version = "1.0.0"
+description = "Anyx, convertisseur de fichiers pour Windows"
+requires-python = ">=3.13"
+license = "GPL-3.0-or-later"
+
+[tool.ruff]
+line-length = 100
+cache-dir = "build/cache/ruff"  # tout ce qui est temporaire reste dans build/
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S603"]  # subprocess avec une liste d'arguments, voulu
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+cache_dir = "build/cache/pytest"

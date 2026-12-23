@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Anyx</title>
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body>
+  <header class="barre-haut">
+    <div class="marque">
+      <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+        <defs>
+          <linearGradient id="degrade-logo" x1="0" y1="0" x2="1" y2="1">
+            <stop class="degrade-debut" offset="0"></stop>
+            <stop class="degrade-fin" offset="1"></stop>
+          </linearGradient>
+        </defs>
+        <g class="logo-roue">
+          <path d="M19 9.5A26 26 0 0 1 45 9.5l-5 8.6a16 16 0 0 0-16 0Z"></path>
+          <path d="M47.6 11a26 26 0 0 1 9.4 16h-10a16 16 0 0 0-4.4-7.4Z"></path>
+          <path d="M57 37a26 26 0 0 1-9.4 16l-5-8.6A16 16 0 0 0 47 37Z"></path>
+          <path d="M45 54.5A26 26 0 0 1 19 54.5l5-8.6a16 16 0 0 0 16 0Z"></path>
+          <path d="M16.4 53A26 26 0 0 1 7 37h10a16 16 0 0 0 4.4 7.4Z"></path>
+          <path d="M7 27a26 26 0 0 1 9.4-16l5 8.6A16 16 0 0 0 17 27Z"></path>
+          <path class="logo-x" d="M26 26l12 12M38 26L26 38"></path>
+        </g>
+      </svg>
+      <span class="nom-app">Anyx</span>
+    </div>
+    <div class="actions-haut">
+      <button type="button" id="bouton-a-propos" class="bouton-icone">
+        <svg class="icone" aria-hidden="true"><use href="icones.svg#info"></use></svg>
+      </button>
+      <button type="button" id="bouton-theme" class="bouton"></button>
+    </div>
+  </header>
+
+  <div id="bandeau" class="bandeau" role="status" hidden>
+    <p id="bandeau-texte"></p>
+    <button type="button" id="bandeau-fermer" class="bouton"></button>
+  </div>
+
+  <main class="contenu">
+    <section class="liste" aria-labelledby="titre-liste">
+      <div class="liste-entete">
+        <h2 id="titre-liste"></h2>
+        <span class="liste-actions">
+          <button type="button" id="ajouter-liste" class="lien" hidden></button>
+          <span id="compteur" class="discret"></span>
+        </span>
+      </div>
+      <p id="liste-vide" class="discret"></p>
+      <ul id="fichiers"></ul>
+    </section>
+
+    <section class="centre">
+      <div class="roue-cadre">
+        <svg id="roue" class="roue" viewBox="0 0 390 390"></svg>
+        <div id="roue-centre" class="roue-centre">
+          <svg id="coche" class="coche" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <path d="M5 12l5 5l10 -10"></path>
+          </svg>
+          <p id="centre-haut" class="centre-haut"></p>
+          <p id="centre-principal" class="centre-principal"></p>
+          <p id="centre-bas" class="centre-bas"></p>
+        </div>
+      </div>
+      <div class="sous-roue">
+        <button type="button" id="appliquer-tous" class="bouton" hidden></button>
+        <button type="button" id="recommencer" class="bouton" hidden></button>
+      </div>
+      <p id="conseil" class="conseil" hidden>
+        <span id="conseil-texte"></span>
+        <button type="button" id="installer" class="lien"></button>
+      </p>
+      <p id="annonce" class="lecteur-seul" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <footer class="barre-bas">
+    <div class="dossier">
+      <span class="discret" id="dossier-titre"></span>
+      <span class="dossier-ligne">
+        <span id="dossier-chemin" class="dossier-chemin"></span>
+        <button type="button" id="dossier-modifier" class="lien"></button>
+      </span>
+    </div>
+    <label class="qualite">
+      <span id="qualite-titre"></span>
+      <select id="qualite"></select>
+    </label>
+    <button type="button" id="bouton-principal" class="bouton-principal"></button>
+  </footer>
+
+  <dialog id="a-propos" class="fenetre-interne" aria-labelledby="a-propos-titre">
+    <h2 id="a-propos-titre"></h2>
+    <p id="a-propos-version" class="discret"></p>
+    <p id="a-propos-texte"></p>
+    <h3 id="a-propos-outils-titre"></h3>
+    <ul id="a-propos-outils" class="a-propos-outils"></ul>
+    <p id="a-propos-journal" class="discret"></p>
+    <button type="button" id="a-propos-ouvrir-journal" class="lien"></button>
+    <button type="button" id="a-propos-licences" class="lien"></button>
+    <form method="dialog">
+      <button type="submit" id="a-propos-fermer" class="bouton" autofocus></button>
+    </form>
+  </dialog>
+
+  <script src="textes.js"></script>
+  <script src="roue.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
