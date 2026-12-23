@@ -1,5 +1,5 @@
 ; Installateur d'Anyx (Inno Setup 6). Ne pas compiler directement :
-; python installateur/construire.py, qui prépare dist/Anyx puis lance ce script.
+; python installateur/construire.py, qui prépare build/dist/Anyx puis lance ce script.
 
 #ifndef Version
   #define Version "1.0.0"
@@ -62,6 +62,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 Name: "{autoprograms}\Anyx"; Filename: "{app}\Anyx.exe"; Comment: "Convertisseur de fichiers"
 ; Sur le Bureau aussi : c'est là qu'on le cherche d'abord.
 Name: "{autodesktop}\Anyx"; Filename: "{app}\Anyx.exe"; Comment: "Convertisseur de fichiers"
+; Clic droit sur des fichiers > Envoyer vers > Anyx : ils arrivent directement dans la liste.
+Name: "{usersendto}\Anyx"; Filename: "{app}\Anyx.exe"; Comment: "Convertir avec Anyx"
 
 [Run]
 ; Anyx s'ouvre dès la fin de l'installation. LibreOffice reste proposé dans Anyx lui-même.

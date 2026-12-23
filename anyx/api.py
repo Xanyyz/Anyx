@@ -26,12 +26,20 @@ Dialogue = Callable[[str, bool], list[str] | None]
 
 
 class Api:
-    def __init__(self, moteur: Moteur, reglages: Reglages, dialogue: Dialogue):
+    def __init__(self, moteur: Moteur, reglages: Reglages, dialogue: Dialogue,
+                 depart: dict | None = None):
         self._moteur = moteur  # le « _ » la cache à l'interface
         self._reglages = reglages
         self._dialogue = dialogue
+        # Refus des fichiers donnés au lancement : à afficher une fois, au premier affichage.
+        self._refus_depart = (
+            {"ajoutes": [], "refuses": depart["refuses"], "en_trop": depart["en_trop"],
+             "remplace": False}
+            if depart and (depart["refuses"] or depart["en_trop"]) else None
+        )
 
     def etat_initial(self) -> dict:
+        refus, self._refus_depart = self._refus_depart, None
         return {
             "fichiers": self._moteur.liste(),
             "dossier": self._reglages.dossier_sortie,
@@ -40,6 +48,7 @@ class Api:
             "module_documents": self.module_documents(),
             "libelles": {f: formats.libelle(f) for t in formats.TYPES.values() for f in t.cibles},
             "version": __version__,
+            "refus_depart": refus,
         }
 
     def parcourir(self) -> dict:

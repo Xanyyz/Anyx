@@ -47,6 +47,8 @@
     etat.ecran = etat.fichiers.length ? "choix" : "depot";
     appliquerTheme();
     afficher();
+    // Fichiers donnés au lancement (« Envoyer vers ») et refusés : on dit pourquoi.
+    if (initial.refus_depart) integrer(initial.refus_depart);
   });
 
   // --- Messages envoyés par Python ---------------------------------------------
@@ -65,7 +67,8 @@
       etat.selection = null;
       etat.bilan = null;
     }
-    etat.fichiers.push(...resultat.ajoutes);
+    // Un fichier reçu pendant l'ouverture peut aussi être dans l'état initial : jamais deux fois.
+    etat.fichiers.push(...resultat.ajoutes.filter((f) => !etat.fichiers.some((g) => g.id === f.id)));
     if (!etat.fichiers.some((f) => f.id === etat.selection)) {
       etat.selection = resultat.ajoutes[0]?.id ?? etat.fichiers[0]?.id ?? null;
     }

@@ -1,6 +1,7 @@
 """Lance l'application : python -m anyx"""
 
 import logging
+import os
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -26,8 +27,14 @@ def main() -> None:
         sys.exit(verifier(Path(sys.argv[2])))
     from . import demarrage
 
+    # Les fichiers donnés au lancement, par exemple avec « Envoyer vers > Anyx ».
+    fichiers = [os.path.abspath(argument) for argument in sys.argv[1:]]
     # Avant le journal : deux Anyx ne doivent jamais écrire dans le même fichier.
     if not demarrage.premiere_instance():
+        if fichiers:
+            from . import canal
+
+            canal.envoyer(fichiers)
         demarrage.ramener_fenetre()
         return
     configurer_journal()
@@ -37,7 +44,7 @@ def main() -> None:
         return
     from .fenetre import lancer
 
-    lancer()
+    lancer(fichiers)
 
 
 if __name__ == "__main__":

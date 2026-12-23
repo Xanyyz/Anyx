@@ -325,6 +325,7 @@ def test_webview2_lu_dans_le_registre(monkeypatch):
 
 def test_deuxieme_lancement_ramene_la_premiere_fenetre(monkeypatch):
     appels: list[str] = []
+    monkeypatch.setattr("sys.argv", ["Anyx.exe"])
     monkeypatch.setattr(demarrage, "premiere_instance", lambda: False)
     monkeypatch.setattr(demarrage, "ramener_fenetre", lambda: appels.append("ramenée"))
     monkeypatch.setattr(principal, "configurer_journal", lambda: appels.append("journal"))
