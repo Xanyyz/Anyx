@@ -10,6 +10,12 @@ Installer
 3. Clique sur « Installer ». C'est tout : Anyx s'ouvre tout seul quelques secondes plus tard.
    Pas de mot de passe administrateur, et un raccourci Anyx t'attend sur le Bureau.
 
+Utiliser
+--------
+Glisse tes fichiers dans Anyx, choisis le format sur la roue, puis clique sur « Convertir ».
+Raccourci : clic droit sur des fichiers dans l'Explorateur > Envoyer vers > Anyx.
+(Sous Windows 11, « Envoyer vers » est dans « Afficher d'autres options ».)
+
 Rien d'autre à télécharger : Anyx convertit images, vidéos, sons, PDF et documents tout seul.
 Si LibreOffice (gratuit) est installé, Anyx s'en sert pour une meilleure mise en page des
 documents. Ce n'est pas obligatoire.

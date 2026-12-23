@@ -3,6 +3,8 @@
 Convertisseur de fichiers pour Windows. On dépose ses fichiers, on choisit le format sur la roue,
 et c'est converti, sans rien envoyer sur Internet.
 
+![Anyx avec une image, une vidéo, un son et un document à convertir](docs/capture.png)
+
 ## Installer Anyx
 
 1. Double-clique sur **`Installer Anyx.exe`**, à la racine de ce dossier.
@@ -31,6 +33,9 @@ Les fichiers déjà convertis ne sont jamais supprimés.
 | PDF | PDF | PNG, JPEG (une image par page), TXT |
 
 - Jusqu'à 10 fichiers à la fois, de types mélangés.
+- Trois façons d'ajouter des fichiers : les glisser dans la fenêtre, cliquer sur « Ajouter des fichiers »,
+  ou faire un clic droit sur des fichiers dans l'Explorateur, puis « Envoyer vers » > « Anyx ».
+  Sous Windows 11, « Envoyer vers » est dans « Afficher d'autres options ».
 - Le format réel est lu dans le fichier : une image PNG nommée `.jpg` est bien reconnue comme PNG.
 - Trois niveaux de qualité : basse, moyenne, haute.
 - Les fichiers d'origine ne sont jamais modifiés, et aucun fichier existant n'est écrasé :
@@ -68,9 +73,12 @@ Trois couches séparées : l'interface, le pont et le moteur.
 - `anyx/api.py` : le pont, c'est-à-dire les seules fonctions que l'interface peut appeler.
 - `anyx/moteur/` : analyse des fichiers, file d'attente, conversions (Pillow, FFmpeg, pypdfium2,
   documents), noms de sortie sans écrasement.
+- `anyx/canal.py` : « Envoyer vers » quand Anyx est déjà ouvert : le second lancement passe
+  ses fichiers à la fenêtre ouverte.
 - `anyx/formats.py` : la table des formats, lue à la fois par l'interface et par le moteur.
 - `tests/` : les tests automatiques, dont un par cas limite (`tests/test_cas_limites.py`).
 - `installateur/` : tout ce qui sert à fabriquer l'installateur.
+- `docs/` : la capture d'écran de ce README.
 
 Réglages et journal : `%APPDATA%\Anyx\`.
 
