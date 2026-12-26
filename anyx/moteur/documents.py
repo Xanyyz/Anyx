@@ -10,10 +10,11 @@ import re
 import subprocess
 import winreg
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..modeles import ErreurConversion, Fichier
-from . import chemins, doc_ecriture, doc_lecture, sortie
+from . import chemins, doc_ecriture, doc_lecture, polices, sortie
 from .controle import Controle
 
 journal = logging.getLogger(__name__)
@@ -164,7 +165,10 @@ def _par_libreoffice(soffice: Path, fichier: Fichier, temporaire: Path,
     travail = sortie.dossier_temporaire(temporaire.parent)
     try:
         source = _preparer_source(fichier, travail)
-        _lancer(soffice, source, fichier, travail / "resultat", controle)
+        # En PDF, les polices comptent : celles que Word a téléchargées sont prêtées à LibreOffice.
+        avec_polices = fichier.format_cible == "PDF" and fichier.format_source in ("DOCX", "ODT")
+        with polices.pretees(source) if avec_polices else nullcontext():
+            _lancer(soffice, source, fichier, travail / "resultat", controle)
         produit = _trouver_resultat(travail / "resultat")
         produit.replace(temporaire)
     finally:

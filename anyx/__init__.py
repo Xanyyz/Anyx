@@ -1,3 +1,3 @@
 """Anyx, convertisseur de fichiers pour Windows."""
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
