@@ -13,6 +13,8 @@ a = Analysis(
     pathex=[RACINE],
     datas=[
         (os.path.join(RACINE, "anyx", "web"), "anyx/web"),
+        # Le script qui fait convertir les documents par Word, s'il est installé.
+        (os.path.join(RACINE, "anyx", "moteur", "word.ps1"), "anyx/moteur"),
         # FFmpeg reste un programme séparé, non modifié (licence GPL), avec ses DLL.
         (os.path.join(RESSOURCES, "ffmpeg", "*.exe"), "ressources/ffmpeg"),
         (os.path.join(RESSOURCES, "ffmpeg", "*.dll"), "ressources/ffmpeg"),

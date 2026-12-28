@@ -1,7 +1,8 @@
 """Documents (DOCX, ODT, TXT, HTML).
 
-Anyx les convertit seul, avec Python (mise en page simplifiée). Si LibreOffice est installé,
-il est utilisé à la place, pour un résultat plus fidèle.
+Vers PDF, Microsoft Word est utilisé s'il est installé : le PDF est celui que Word ferait.
+Sinon LibreOffice, s'il est installé, pour un résultat fidèle. Sinon Anyx les convertit seul,
+avec Python, en gardant l'essentiel de la mise en page.
 """
 
 import logging
@@ -14,7 +15,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from ..modeles import ErreurConversion, Fichier
-from . import chemins, doc_ecriture, doc_lecture, polices, sortie
+from . import chemins, doc_ecriture, doc_lecture, polices, sortie, word
 from .controle import Controle
 
 journal = logging.getLogger(__name__)
@@ -92,8 +93,15 @@ def _format_archive(chemin: Path) -> str:
             if "word/document.xml" in noms:
                 return "DOCX"
     except (zipfile.BadZipFile, OSError, KeyError) as erreur:
-        raise ErreurConversion("abime") from erreur  # par exemple un DOCX protégé
+        if _lire_debut(chemin).startswith(_SIGNATURE_CHIFFRE):
+            raise ErreurConversion("document_protege") from erreur
+        raise ErreurConversion("abime") from erreur
     raise ErreurConversion("inconnu")  # une archive, mais pas un document texte
+
+
+# Un DOCX protégé par un mot de passe n'est plus une archive ZIP : Word le chiffre dans un
+# « fichier composé », reconnaissable à ses premiers octets.
+_SIGNATURE_CHIFFRE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 def _lire_debut(chemin: Path) -> bytes:
@@ -110,8 +118,20 @@ def _lire_debut(chemin: Path) -> bytes:
 def convertir_document(fichier: Fichier, temporaire: Path, qualite: str,
                        controle: Controle) -> None:
     soffice = trouver_soffice()
-    # LibreOffice ne lit pas les chemins \\?\ des dossiers très profonds : Python s'en charge.
+    # Ni Word ni LibreOffice ne lisent les chemins \\?\ des dossiers très profonds : Python oui.
     long = chemins.est_etendu(fichier.chemin) or chemins.est_etendu(temporaire)
+    avec_word = (fichier.format_cible == "PDF" and fichier.format_source in ("DOCX", "ODT")
+                 and not long and word.disponible())
+    if avec_word:
+        try:
+            _par_word(fichier, temporaire, qualite, controle)
+            return
+        except ErreurConversion as erreur:
+            if erreur.code != "conversion_impossible":
+                raise
+            journal.warning("Word a échoué sur %s : LibreOffice ou Python à la place",
+                            fichier.chemin.name)
+        controle.verifier()
     # Vers TXT, il n'y a pas de mise en page à garder : Python suffit. Et LibreOffice 26.8
     # reste bloqué sans rien dire sur un DOCX qui contient un tableau.
     if soffice is not None and not long and fichier.format_cible != "TXT":
@@ -125,6 +145,26 @@ def convertir_document(fichier: Fichier, temporaire: Path, qualite: str,
                             fichier.chemin.name)
     controle.verifier()
     convertir_avec_python(fichier, temporaire)
+
+
+# --- Avec Word ----------------------------------------------------------------------
+
+
+def _par_word(fichier: Fichier, temporaire: Path, qualite: str, controle: Controle) -> None:
+    travail = sortie.dossier_temporaire(temporaire.parent)
+    try:
+        resultat = travail / "resultat.pdf"
+        word.convertir_pdf(fichier.chemin, resultat, qualite == "basse", controle)
+        if not resultat.is_file() or resultat.stat().st_size == 0:
+            raise ErreurConversion("conversion_impossible")
+        resultat.replace(temporaire)
+    finally:
+        sortie.supprimer(travail)
+
+
+def fin_de_serie() -> None:
+    """Appelée quand toute la file est passée : le Word d'Anyx se ferme."""
+    word.fermer()
 
 
 # --- Sans LibreOffice : avec Python --------------------------------------------------

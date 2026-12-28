@@ -6,6 +6,16 @@ import pytest
 from PIL import Image
 
 
+@pytest.fixture(autouse=True)
+def sans_word(request, monkeypatch):
+    """Word est essayé en premier s'il est installé : chaque test choisit donc s'il le veut.
+    Sans la marque « avec_word », Word est ignoré, et LibreOffice ou Python sont testés."""
+    if request.node.get_closest_marker("avec_word") is None:
+        from anyx.moteur import word
+
+        monkeypatch.setattr(word, "disponible", lambda: False)
+
+
 @pytest.fixture
 def images(tmp_path: Path) -> dict[str, Path]:
     dossier = tmp_path / "sources"

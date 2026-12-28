@@ -16,7 +16,7 @@ from pathlib import Path
 from . import __version__, formats
 from . import reglages as stockage
 from .modeles import QUALITES, THEMES, Reglages
-from .moteur import documents
+from .moteur import documents, word
 from .moteur.file_attente import Moteur
 
 journal = logging.getLogger(__name__)
@@ -109,8 +109,9 @@ class Api:
         return True
 
     def module_documents(self) -> bool:
-        """LibreOffice est-il installé ? Vérifié à chaque appel : il a pu arriver entre-temps."""
-        return documents.trouver_soffice() is not None
+        """Word ou LibreOffice est-il installé ? Vérifié à chaque appel : il a pu arriver depuis.
+        Sans l'un ni l'autre, l'interface conseille LibreOffice, gratuit."""
+        return word.disponible() or documents.trouver_soffice() is not None
 
     def installer_module(self) -> None:
         """Ouvre la page officielle de LibreOffice dans le navigateur, jamais dans la fenêtre."""

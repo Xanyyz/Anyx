@@ -12,7 +12,7 @@ from .. import formats
 from ..modeles import MAX_FICHIERS, QUALITES, Annulation, ErreurConversion, Fichier
 from . import analyse, chemins, outils, sortie, veille
 from .controle import Controle
-from .documents import convertir_document
+from .documents import convertir_document, fin_de_serie
 from .images import convertir_image
 from .medias import convertir_media
 from .pdf import convertir_pdf
@@ -33,7 +33,7 @@ CONVERTISSEURS: dict[str, Convertisseur] = {
     "video": convertir_media,
     "audio": convertir_media,
     "pdf": convertir_pdf,
-    "document": convertir_document,  # avec LibreOffice s'il est installé, sinon avec Python
+    "document": convertir_document,  # Word, LibreOffice ou Python, selon ce qui est installé
 }
 _BESOINS = {"video": ("ffmpeg", "ffprobe"), "audio": ("ffmpeg", "ffprobe")}
 INTERVALLE_PROGRESSION = 0.1  # 10 envois par seconde au maximum
@@ -174,7 +174,10 @@ class Moteur:
     def _boucle(self, ids: list[str], qualite: str) -> None:
         dossier = Path(self._dossier_sortie())
         with veille.empechee():
-            self._parcourir(ids, dossier, qualite)
+            try:
+                self._parcourir(ids, dossier, qualite)
+            finally:
+                fin_de_serie()  # le Word caché qui a servi aux documents se ferme
         self._fin()
 
     def _parcourir(self, ids: list[str], dossier: Path, qualite: str) -> None:

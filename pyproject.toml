@@ -20,3 +20,4 @@ ignore = ["S603"]  # subprocess avec une liste d'arguments, voulu
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 cache_dir = "build/cache/pytest"
+markers = ["avec_word: le test utilise Microsoft Word, s'il est installé"]
