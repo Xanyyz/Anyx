@@ -40,8 +40,10 @@ Les fichiers déjà convertis ne sont jamais supprimés.
 - Trois niveaux de qualité : basse, moyenne, haute.
 - Les fichiers d'origine ne sont jamais modifiés, et aucun fichier existant n'est écrasé :
   si `photo.png` existe déjà, le résultat s'appelle `photo (1).png`.
-- Les documents sont convertis directement par Anyx. Si LibreOffice (gratuit) est installé,
-  Anyx s'en sert automatiquement pour une mise en page plus fidèle. Ce n'est pas obligatoire.
+- Documents en PDF : si Microsoft Word est installé, Anyx lui demande de faire le PDF, sans
+  fenêtre. Le résultat est alors exactement celui de Word. Sinon, LibreOffice (gratuit) s'il est
+  installé. Sinon, Anyx convertit seul, en gardant polices, couleurs, alignements et puces.
+  Rien de tout cela n'est obligatoire.
 
 ## Vie privée
 

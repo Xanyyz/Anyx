@@ -36,7 +36,6 @@ PAQUETS = [
     ("pywebview", "pywebview", "BSD-3-Clause"),
     ("Pillow", "pillow", "MIT-CMU"),
     ("pypdfium2", "pypdfium2", "Apache-2.0 ou BSD-3-Clause, avec PDFium et ses composants"),
-    ("mammoth", "mammoth", "BSD-2-Clause"),
     ("python-docx", "python_docx", "MIT"),
     ("fpdf2", "fpdf2", "LGPL-3.0"),
     ("fontTools", "fonttools", "MIT"),
@@ -55,8 +54,6 @@ SANS_FICHIER = {
     "odfpy": ("Apache-2.0, GPL-2.0 ou LGPL-2.1 au choix (Anyx retient Apache-2.0). "
               "Copyright Søren Roug, European Environment Agency.",
               "https://github.com/eea/odfpy"),
-    "cobble": ("BSD-2-Clause. Copyright Michael Williamson.",
-               "https://github.com/mwilliamson/python-cobble"),
     "proxy_tools": ("MIT. Copyright Armin Ronacher, adapté par Jonathan Tushman.",
                     "https://github.com/jtushman/proxy_tools"),
     "Microsoft WebView2 (bibliothèques fournies avec pywebview)": (

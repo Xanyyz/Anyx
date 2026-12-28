@@ -112,7 +112,8 @@ def test_docx_protege_par_mot_de_passe_message_clair(tmp_path):
     from anyx.moteur.file_attente import Moteur
 
     protege = tmp_path / "secret.docx"
-    protege.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 600)  # comme Word le chiffre
+    # Les premiers octets d'un fichier chiffré par Word
+    protege.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 600)
     moteur = Moteur(lambda: str(tmp_path), lambda *_: None)
     assert moteur.ajouter([str(protege)])["refuses"] == [
         {"code": "document_protege", "nom": "secret.docx"}]

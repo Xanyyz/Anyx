@@ -3,6 +3,7 @@
 import base64
 import html
 import io
+import json
 import logging
 import os
 from pathlib import Path
@@ -27,6 +28,8 @@ LARGEUR_IMAGE_CM = 16.0  # largeur utile d'une page A4 avec des marges de 2,5 cm
 
 
 def _puce_texte(puce: Puce) -> str:
+    if puce.symbole is not None:
+        return puce.symbole
     return f"{puce.numero}." if puce.numero is not None else "•"
 
 
@@ -58,10 +61,37 @@ def ecrire_txt(blocs: list[Bloc], chemin: Path) -> None:
 # --- HTML --------------------------------------------------------------------------
 
 
+def _css_morceau(m: Morceau) -> str:
+    regles = []
+    if m.police:
+        regles.append(f"font-family:{_nom_css(m.police)}")
+    if m.taille:
+        regles.append(f"font-size:{m.taille:g}pt")
+    if m.couleur:
+        regles.append(f"color:#{m.couleur}")
+    return ";".join(regles)
+
+
+def _nom_css(police: str) -> str:
+    """Un nom de police sûr dans un attribut style : lettres, chiffres, espaces et tirets."""
+    propre = "".join(c for c in police if c.isalnum() or c in " -_")
+    return f"'{propre}'"
+
+
+_ALIGN_CSS = {"centre": "center", "droite": "right", "justifie": "justify"}
+
+
+def _attribut_alignement(alignement: str | None) -> str:
+    return f' style="text-align:{_ALIGN_CSS[alignement]}"' if alignement in _ALIGN_CSS else ""
+
+
 def _html_morceaux(morceaux: Ligne) -> str:
     resultat = []
     for m in morceaux:
         texte = html.escape(m.texte).replace("\n", "<br>")
+        css = _css_morceau(m)
+        if css:
+            texte = f'<span style="{html.escape(css)}">{texte}</span>'
         if m.souligne:
             texte = f"<u>{texte}</u>"
         if m.italique:
@@ -87,13 +117,21 @@ def ecrire_html(blocs: list[Bloc], chemin: Path, titre: str) -> None:
             while len(listes) < bloc.niveau + 1:
                 listes.append(balise)
                 corps.append(f"<{balise}>")
-            corps.append(f"<li>{_html_morceaux(bloc.morceaux)}</li>")
+            symbole = ""
+            if bloc.symbole is not None and bloc.symbole not in ("•", f"{bloc.numero}."):
+                # Le symbole exact du document : « - », « o », « a) »…
+                css = "list-style-type:" + json.dumps(bloc.symbole + " ")
+                symbole = f' style="{html.escape(css)}"'
+            corps.append(f"<li{symbole}>{_html_morceaux(bloc.morceaux)}</li>")
             continue
         fermer_listes(0)
         if isinstance(bloc, Titre):
-            corps.append(f"<h{bloc.niveau}>{_html_morceaux(bloc.morceaux)}</h{bloc.niveau}>")
+            alignement = _attribut_alignement(bloc.alignement)
+            corps.append(f"<h{bloc.niveau}{alignement}>{_html_morceaux(bloc.morceaux)}"
+                         f"</h{bloc.niveau}>")
         elif isinstance(bloc, Paragraphe):
-            corps.append(f"<p>{_html_morceaux(bloc.morceaux)}</p>")
+            alignement = _attribut_alignement(bloc.alignement)
+            corps.append(f"<p{alignement}>{_html_morceaux(bloc.morceaux)}</p>")
         elif isinstance(bloc, Tableau):
             lignes = "".join(
                 "<tr>" + "".join(f"<td>{_html_morceaux(c)}</td>" for c in ligne) + "</tr>"
@@ -127,13 +165,14 @@ def ecrire_docx(blocs: list[Bloc], chemin: Path) -> None:
     document = docx.Document()
     for bloc in blocs:
         if isinstance(bloc, Titre):
-            _runs_docx(document.add_heading(level=min(bloc.niveau, 9)), bloc.morceaux)
+            paragraphe = document.add_heading(level=min(bloc.niveau, 9))
+            _runs_docx(paragraphe, bloc.morceaux, bloc.alignement)
         elif isinstance(bloc, Paragraphe):
-            _runs_docx(document.add_paragraph(), bloc.morceaux)
+            _runs_docx(document.add_paragraph(), bloc.morceaux, bloc.alignement)
         elif isinstance(bloc, Puce):
             base = "List Number" if bloc.numero is not None else "List Bullet"
             style = base if bloc.niveau == 0 else f"{base} {min(bloc.niveau + 1, 3)}"
-            _runs_docx(document.add_paragraph(style=style), bloc.morceaux)
+            _runs_docx(document.add_paragraph(style=style), bloc.morceaux, bloc.alignement)
         elif isinstance(bloc, Tableau):
             tableau = document.add_table(rows=len(bloc.lignes), cols=bloc.colonnes)
             tableau.style = "Table Grid"
@@ -151,7 +190,14 @@ def ecrire_docx(blocs: list[Bloc], chemin: Path) -> None:
     document.save(str(chemin))
 
 
-def _runs_docx(paragraphe, morceaux: Ligne) -> None:
+def _runs_docx(paragraphe, morceaux: Ligne, alignement: str | None = None) -> None:
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt, RGBColor
+
+    alignements = {"centre": WD_ALIGN_PARAGRAPH.CENTER, "droite": WD_ALIGN_PARAGRAPH.RIGHT,
+                   "justifie": WD_ALIGN_PARAGRAPH.JUSTIFY}
+    if alignement in alignements:
+        paragraphe.alignment = alignements[alignement]
     for m in morceaux:
         morceaux_ligne = m.texte.split("\n")
         for index, partie in enumerate(morceaux_ligne):
@@ -160,6 +206,12 @@ def _runs_docx(paragraphe, morceaux: Ligne) -> None:
             run.bold = m.gras or None
             run.italic = m.italique or None
             run.underline = m.souligne or None
+            if m.police:
+                run.font.name = m.police
+            if m.taille:
+                run.font.size = Pt(m.taille)
+            if m.couleur:
+                run.font.color.rgb = RGBColor.from_string(m.couleur)
             if index < len(morceaux_ligne) - 1:
                 run.add_break()
 
@@ -170,34 +222,68 @@ def _runs_docx(paragraphe, morceaux: Ligne) -> None:
 def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
     from odf import draw, table, text
     from odf.opendocument import OpenDocumentText
-    from odf.style import ParagraphProperties, Style, TableCellProperties, TextProperties
+    from odf.style import (
+        FontFace,
+        ParagraphProperties,
+        Style,
+        TableCellProperties,
+        TextProperties,
+    )
 
     document = OpenDocumentText()
-    styles_texte: dict[tuple[bool, bool, bool], str] = {}
+    styles_texte: dict[tuple, str] = {}
+    polices: set[str] = set()
 
-    def style_texte(gras: bool, italique: bool, souligne: bool) -> str | None:
-        cle = (gras, italique, souligne)
+    def style_texte(m: Morceau) -> str | None:
+        cle = m.apparence()
         if not any(cle):
             return None
         if cle not in styles_texte:
             nom = f"T{len(styles_texte) + 1}"
             proprietes = {}
-            if gras:
+            if m.gras:
                 proprietes["fontweight"] = "bold"
-            if italique:
+            if m.italique:
                 proprietes["fontstyle"] = "italic"
-            if souligne:
+            if m.souligne:
                 proprietes.update(textunderlinestyle="solid", textunderlinewidth="auto",
                                   textunderlinecolor="font-color")
+            if m.police:
+                if m.police not in polices:  # chaque police est déclarée une fois
+                    polices.add(m.police)
+                    document.fontfacedecls.addElement(
+                        FontFace(name=m.police, fontfamily=f"'{m.police}'"))
+                proprietes["fontname"] = m.police
+            if m.taille:
+                proprietes["fontsize"] = f"{m.taille:g}pt"
+            if m.couleur:
+                proprietes["color"] = f"#{m.couleur}"
             style = Style(name=nom, family="text")
             style.addElement(TextProperties(**proprietes))
             document.automaticstyles.addElement(style)
             styles_texte[cle] = nom
         return styles_texte[cle]
 
+    styles_alignes: dict = {}  # odfpy : Style est une fonction, pas un type
+
+    def aligne(base, alignement: str | None):
+        """Le style du paragraphe, centré, à droite ou justifié s'il le faut."""
+        if alignement not in ("centre", "droite", "justifie"):
+            return base
+        cle = (base.getAttribute("name") if base is not None else "", alignement)
+        if cle not in styles_alignes:
+            style = Style(name=f"Aligne{len(styles_alignes) + 1}", family="paragraph")
+            if base is not None:
+                style.setAttribute("parentstylename", base.getAttribute("name"))
+            valeur = {"centre": "center", "droite": "end", "justifie": "justify"}[alignement]
+            style.addElement(ParagraphProperties(textalign=valeur))
+            document.automaticstyles.addElement(style)
+            styles_alignes[cle] = style
+        return styles_alignes[cle]
+
     def remplir(element, morceaux: Ligne) -> None:
         for m in morceaux:
-            nom = style_texte(m.gras, m.italique, m.souligne)
+            nom = style_texte(m)
             for index, partie in enumerate(m.texte.split("\n")):
                 if index:
                     element.addElement(text.LineBreak())
@@ -233,10 +319,12 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
 
     for numero_image, bloc in enumerate(blocs, 1):
         if isinstance(bloc, Titre):
-            element = text.H(outlinelevel=bloc.niveau, stylename=titres[min(bloc.niveau, 6)])
+            element = text.H(outlinelevel=bloc.niveau,
+                             stylename=aligne(titres[min(bloc.niveau, 6)], bloc.alignement))
             remplir(element, bloc.morceaux)
         elif isinstance(bloc, Paragraphe):
-            element = text.P()
+            style = aligne(None, bloc.alignement)
+            element = text.P(stylename=style) if style is not None else text.P()
             remplir(element, bloc.morceaux)
         elif isinstance(bloc, Puce):
             element = text.P(stylename=retraits[min(bloc.niveau, 3)])
@@ -282,6 +370,68 @@ _TEXTE = {"": "arial.ttf", "B": "arialbd.ttf", "I": "ariali.ttf", "BI": "arialbi
 _CODE = {"": "consola.ttf"}
 _SECOURS = {"segoe": "segoeui.ttf", "symboles": "seguisym.ttf"}
 _TAILLES_TITRE = {1: 20, 2: 16, 3: 14, 4: 12.5, 5: 12, 6: 11.5}
+_ALIGN_PDF = {"centre": "CENTER", "droite": "RIGHT", "justifie": "JUSTIFY"}
+TAILLE_TEXTE = 11
+INTERLIGNE = 1.2
+
+
+class _PolicesPdf:
+    """Les polices du document, ajoutées au PDF à la première utilisation.
+    Une police introuvable est remplacée par Arial."""
+
+    def __init__(self, pdf, blocs: list[Bloc]):
+        self.pdf = pdf
+        self.familles: dict[str, str] = {}
+        for style, fichier in _TEXTE.items():
+            pdf.add_font("Texte", style, _POLICES / fichier)
+        for style, fichier in _CODE.items():
+            pdf.add_font("Code", style, _POLICES / fichier)
+        secours = []
+        for nom, fichier in _SECOURS.items():
+            if (_POLICES / fichier).is_file():
+                pdf.add_font(nom, "", _POLICES / fichier)
+                secours.append(nom)
+        pdf.set_fallback_fonts(secours, exact_match=False)  # caractères absents de la police
+        self.principale = self.famille(_police_principale(blocs))
+
+    def famille(self, nom: str | None) -> str:
+        if not nom:
+            return getattr(self, "principale", "Texte")
+        cle = nom.casefold()
+        if cle not in self.familles:
+            self.familles[cle] = self._ajouter(nom)
+        return self.familles[cle]
+
+    def _ajouter(self, nom: str) -> str:
+        from . import polices
+
+        fichiers = polices.fichiers_famille(nom)
+        if "" not in fichiers:
+            return "Texte"
+        famille = f"Police{len(self.familles) + 1}"
+        try:
+            for style in ("", "B", "I", "BI"):
+                # Sans fichier gras ou italique, on prend le plus proche plutôt que rien.
+                fichier = fichiers.get(style) or fichiers.get(style[:1]) or fichiers[""]
+                self.pdf.add_font(famille, style, fichier)
+        except Exception:  # noqa: BLE001 - une police que fpdf2 ne sait pas lire : Arial
+            logging.getLogger(__name__).info("Police %s illisible : Arial à la place", nom)
+            return "Texte"
+        return famille
+
+
+def _police_principale(blocs: list[Bloc]) -> str | None:
+    """La police la plus utilisée du document : celle du texte sans police précisée."""
+    comptes: dict[str, int] = {}
+    for bloc in blocs:
+        lignes = [bloc.morceaux] if isinstance(bloc, Titre | Paragraphe | Puce) else []
+        if isinstance(bloc, Tableau):
+            lignes = [cellule for ligne in bloc.lignes for cellule in ligne]
+        for ligne in lignes:
+            for m in ligne:
+                if m.police:
+                    comptes[m.police] = comptes.get(m.police, 0) + len(m.texte)
+    return max(comptes, key=comptes.__getitem__) if comptes else None
 
 
 def ecrire_pdf(blocs: list[Bloc], chemin: Path, titre: str) -> None:
@@ -292,78 +442,79 @@ def ecrire_pdf(blocs: list[Bloc], chemin: Path, titre: str) -> None:
     pdf.set_auto_page_break(True, margin=22)
     pdf.set_title(titre)
     pdf.set_creator("Anyx")
-    for style, fichier in _TEXTE.items():
-        pdf.add_font("Texte", style, _POLICES / fichier)
-    for style, fichier in _CODE.items():
-        pdf.add_font("Code", style, _POLICES / fichier)
-    secours = []
-    for nom, fichier in _SECOURS.items():
-        if (_POLICES / fichier).is_file():
-            pdf.add_font(nom, "", _POLICES / fichier)
-            secours.append(nom)
-    pdf.set_fallback_fonts(secours, exact_match=False)  # caractères absents d'Arial
+    polices = _PolicesPdf(pdf, blocs)
     pdf.add_page()
     precedent = None
     for bloc in blocs:
-        _espace_avant(pdf, bloc, precedent)
+        espace = _espace_avant(bloc, precedent)
         if isinstance(bloc, Titre):
-            _ecrire_ligne(pdf, bloc.morceaux, _TAILLES_TITRE[min(bloc.niveau, 6)], gras=True)
+            _ecrire_texte(pdf, polices, bloc.morceaux, _TAILLES_TITRE[min(bloc.niveau, 6)],
+                          bloc.alignement, espace, titre=True)
         elif isinstance(bloc, Paragraphe):
-            _ecrire_ligne(pdf, bloc.morceaux, 11)
+            _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace)
         elif isinstance(bloc, Puce):
-            _ecrire_puce(pdf, bloc)
+            _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
+                          puce=bloc)
         elif isinstance(bloc, Tableau):
-            _ecrire_tableau(pdf, bloc)
+            pdf.ln(espace)
+            _ecrire_tableau(pdf, polices, bloc)
         elif isinstance(bloc, Image):
+            pdf.ln(espace)
             largeur = min(pdf.epw, bloc.largeur / 96 * 25.4)
             pdf.image(io.BytesIO(bloc.donnees), w=largeur, x=pdf.l_margin)
         elif isinstance(bloc, Code):
+            pdf.ln(espace)
             pdf.set_font("Code", "", 9.5)
+            pdf.set_text_color(0)
             pdf.multi_cell(0, 4.8, bloc.texte, new_x="LMARGIN", new_y="NEXT")
         precedent = bloc
     pdf.output(str(chemin))
 
 
-def _espace_avant(pdf, bloc: Bloc, precedent: Bloc | None) -> None:
+def _espace_avant(bloc: Bloc, precedent: Bloc | None) -> float:
     if precedent is None:
-        return
+        return 0
     if isinstance(bloc, Puce) and isinstance(precedent, Puce):
-        pdf.ln(1)
-    elif isinstance(bloc, Titre):
-        pdf.ln(5)
-    else:
-        pdf.ln(3)
+        return 1
+    if isinstance(bloc, Titre):
+        return 5
+    return 3
 
 
-def _ecrire_ligne(pdf, morceaux: Ligne, taille: float, gras: bool = False) -> None:
-    hauteur = taille * 0.5
-    for m in morceaux:
-        style = ("B" if m.gras or gras else "") + ("I" if m.italique else "")
-        pdf.set_font("Texte", style, taille)
-        pdf.set_text_color(0)
-        if m.souligne:
-            pdf.set_font("Texte", style + "U", taille)
-        pdf.write(hauteur, m.texte)
-    pdf.ln(hauteur)
+def _couleur(code: str | None) -> tuple[int, int, int]:
+    if not code:
+        return 0, 0, 0
+    return int(code[0:2], 16), int(code[2:4], 16), int(code[4:6], 16)
 
 
-def _ecrire_puce(pdf, puce: Puce) -> None:
-    retrait = 6 + 6 * min(puce.niveau, 4)
-    marge = pdf.l_margin
-    pdf.set_font("Texte", "", 11)
-    pdf.set_x(marge + retrait - 5)
-    pdf.write(5.5, _puce_texte(puce) + " ")
-    pdf.set_left_margin(marge + retrait)  # le texte qui passe à la ligne reste aligné
-    pdf.set_x(max(pdf.get_x(), marge + retrait))
-    try:
-        _ecrire_ligne(pdf, puce.morceaux, 11)
-    finally:
-        pdf.set_left_margin(marge)
-        pdf.set_x(marge)
+def _ecrire_texte(pdf, polices: _PolicesPdf, morceaux: Ligne, taille: float,
+                  alignement: str | None, espace: float, titre: bool = False,
+                  puce: Puce | None = None) -> None:
+    """Un paragraphe : chaque morceau garde sa police, sa taille et sa couleur."""
+    premier = morceaux[0] if morceaux else Morceau("")
+    options = {"text_align": _ALIGN_PDF.get(alignement or "", "LEFT"), "top_margin": espace}
+    if puce is not None:
+        # Le symbole prend la police et la couleur du début de l'élément, comme dans Word.
+        pdf.set_font(polices.famille(premier.police), "", premier.taille or taille)
+        pdf.set_text_color(*_couleur(premier.couleur))
+        options.update(indent=6 + 6 * min(puce.niveau, 4), bullet_string=_puce_texte(puce),
+                       bullet_r_margin=2.5)
+    with pdf.text_columns(line_height=INTERLIGNE) as colonnes:
+        with colonnes.paragraph(**options) as paragraphe:
+            for m in morceaux:
+                # Un titre sans taille précisée vient d'un HTML ou d'un ODT simple : en gras.
+                gras = m.gras or (titre and m.taille is None)
+                style = ("B" if gras else "") + ("I" if m.italique else "")
+                style += "U" if m.souligne else ""
+                pdf.set_font(polices.famille(m.police), style, m.taille or taille)
+                pdf.set_text_color(*_couleur(m.couleur))
+                paragraphe.write(m.texte)
+    pdf.set_text_color(0)
 
 
-def _ecrire_tableau(pdf, tableau: Tableau) -> None:
-    pdf.set_font("Texte", "", 10)
+def _ecrire_tableau(pdf, polices: _PolicesPdf, tableau: Tableau) -> None:
+    pdf.set_font(polices.principale, "", 10)
+    pdf.set_text_color(0)
     with pdf.table(text_align="LEFT", first_row_as_headings=False, line_height=5,
                    padding=1.5) as grille:
         for ligne in tableau.lignes:

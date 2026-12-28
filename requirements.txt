@@ -2,8 +2,7 @@
 pywebview==6.2.1
 pillow==13.0.0
 pypdfium2==5.16.0
-# Documents sans LibreOffice : lecture DOCX, ODT, écriture DOCX, ODT, PDF
-mammoth==1.13.1
+# Documents sans Word ni LibreOffice : lecture DOCX, ODT, écriture DOCX, ODT, PDF
 python-docx==1.2.0
 odfpy==1.4.1
 fpdf2==2.9.0

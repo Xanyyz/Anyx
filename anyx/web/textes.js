@@ -51,7 +51,6 @@ window.TEXTES = {
     ["Pillow", "MIT-CMU"],
     ["FFmpeg", "GPL"],
     ["pypdfium2", "Apache 2.0 ou BSD"],
-    ["mammoth", "BSD"],
     ["python-docx", "MIT"],
     ["odfpy", "Apache 2.0"],
     ["fpdf2", "LGPL 3"],

@@ -17,8 +17,9 @@ Raccourci : clic droit sur des fichiers dans l'Explorateur > Envoyer vers > Anyx
 (Sous Windows 11, « Envoyer vers » est dans « Afficher d'autres options ».)
 
 Rien d'autre à télécharger : Anyx convertit images, vidéos, sons, PDF et documents tout seul.
-Si LibreOffice (gratuit) est installé, Anyx s'en sert pour une meilleure mise en page des
-documents. Ce n'est pas obligatoire.
+Pour les documents en PDF, Anyx se sert de Microsoft Word s'il est installé : le PDF est
+alors exactement celui de Word. Sinon de LibreOffice (gratuit), s'il est installé.
+Sinon, Anyx convertit seul, en gardant polices, couleurs et mise en forme.
 
 Désinstaller
 ------------

@@ -1,4 +1,10 @@
-"""Polices d'Office prêtées à LibreOffice le temps d'une conversion en PDF.
+"""Trouver les fichiers des polices d'un document, et prêter celles d'Office à LibreOffice.
+
+Sans Word ni LibreOffice, Anyx écrit lui-même le PDF : il lui faut le fichier de chaque police
+(Aptos, Calibri…), en version normale, grasse et italique. Il les cherche parmi les polices de
+Windows, puis parmi celles que Word a téléchargées.
+
+Avec LibreOffice, les polices d'Office lui sont prêtées le temps d'une conversion en PDF.
 
 Word télécharge certaines polices, dont Aptos (sa police par défaut depuis 2024), dans un dossier
 à lui que les autres programmes ne voient pas. Sans elles, LibreOffice en met d'autres à la place :
@@ -11,9 +17,11 @@ import ctypes
 import logging
 import os
 import re
+import winreg
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 
 journal = logging.getLogger(__name__)
@@ -82,3 +90,100 @@ def pretees(document: Path) -> Iterator[int]:
     finally:
         for fichier in pretes:
             _gdi.RemoveFontResourceExW(str(fichier), 0, None)
+
+
+# --- Les fichiers d'une famille de polices, pour écrire un PDF -------------------------
+
+_CLE_POLICES = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+_SUFFIXES = ((" bold italic", "BI"), (" bold oblique", "BI"), (" italic", "I"),
+             (" oblique", "I"), (" bold", "B"), (" regular", ""))
+_STYLES_NOMMES = {"regular": "", "normal": "", "bold": "B", "italic": "I", "oblique": "I",
+                  "bold italic": "BI", "bold oblique": "BI"}
+
+
+@cache
+def _index_windows() -> dict[str, dict[str, Path]]:
+    """Les polices installées, d'après le registre : « aptos » -> {"": …, "B": …}."""
+    racine = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts"
+    perso = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    index: dict[str, dict[str, Path]] = {}
+    for ruche, dossier in ((winreg.HKEY_LOCAL_MACHINE, racine),
+                           (winreg.HKEY_CURRENT_USER, perso / "Microsoft" / "Windows" / "Fonts")):
+        try:
+            cle = winreg.OpenKey(ruche, _CLE_POLICES)
+        except OSError:
+            continue
+        with cle:
+            for numero in range(10000):
+                try:
+                    nom, fichier, _type = winreg.EnumValue(cle, numero)
+                except OSError:
+                    break
+                nom = re.sub(r"\s*\((TrueType|OpenType)\)$", "", str(nom)).strip()
+                if "&" in nom or not isinstance(fichier, str):
+                    continue  # une collection de plusieurs polices (.ttc) : laissée de côté
+                chemin = Path(fichier) if Path(fichier).is_absolute() else dossier / fichier
+                if chemin.suffix.lower() not in (".ttf", ".otf"):
+                    continue
+                style = ""
+                for suffixe, code in _SUFFIXES:
+                    if nom.lower().endswith(suffixe):
+                        nom, style = nom[: -len(suffixe)], code
+                        break
+                index.setdefault(nom.casefold(), {}).setdefault(style, chemin)
+    return index
+
+
+def _noms_police(chemin: Path) -> tuple[str, str] | None:
+    """(famille, style) écrits dans le fichier, par exemple ("Aptos", "Bold")."""
+    from fontTools.ttLib import TTFont, TTLibError
+
+    try:
+        with TTFont(str(chemin), lazy=True) as police:
+            table = police["name"]
+            famille, style = table.getDebugName(1), table.getDebugName(2)
+    except (TTLibError, OSError, KeyError, AttributeError):
+        return None
+    if not famille or not style:
+        return None
+    return famille, style
+
+
+def _famille_office(nom: str) -> dict[str, Path]:
+    trouves: dict[str, Path] = {}
+    for dossier in dossiers_office():
+        famille = dossier / nom
+        if not famille.is_dir():
+            continue
+        for fichier in sorted(famille.iterdir()):
+            if fichier.suffix.lower() not in EXTENSIONS:
+                continue
+            noms = _noms_police(fichier)
+            if noms and noms[0].casefold() == nom.casefold():
+                style = _STYLES_NOMMES.get(noms[1].lower())
+                if style is not None:
+                    trouves.setdefault(style, fichier)
+    return trouves
+
+
+@cache
+def _contours_truetype(chemin: Path) -> bool:
+    """fpdf2 ne sait écrire que les polices à contours TrueType (table « glyf »)."""
+    from fontTools.ttLib import TTFont, TTLibError
+
+    try:
+        with TTFont(str(chemin), lazy=True) as police:
+            return "glyf" in police
+    except (TTLibError, OSError):
+        return False
+
+
+@cache
+def fichiers_famille(nom: str) -> dict[str, Path]:
+    """Les fichiers de la famille : {"": normal, "B": gras, "I": italique, "BI": les deux}.
+    Vide si la police n'est ni dans Windows ni dans Office."""
+    trouves = dict(_index_windows().get(nom.casefold(), {}))
+    if "" not in trouves:
+        trouves = {**_famille_office(nom), **trouves}
+    return {style: chemin for style, chemin in trouves.items()
+            if chemin.is_file() and _contours_truetype(chemin)}
