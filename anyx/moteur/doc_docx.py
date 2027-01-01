@@ -4,11 +4,15 @@ Les polices (y compris celles du thème, comme Aptos), les tailles, les couleurs
 l'italique, le souligné, l'alignement des paragraphes et les vrais symboles des listes
 (« - », « o », « a) »…) sont lus en suivant l'héritage des styles de Word :
 réglages du document, puis style du paragraphe, puis style du texte, puis le texte lui-même.
+S'y ajoutent les espacements, le format de page, les sauts de page, l'en-tête et le pied de
+page (avec les numéros de page), les bordures et largeurs des tableaux, la taille des images.
 """
 
 import re
 
 from .doc_modele import (
+    CHAMP_PAGE,
+    CHAMP_PAGES,
     Bloc,
     Espacement,
     Image,
@@ -17,6 +21,7 @@ from .doc_modele import (
     Page,
     Paragraphe,
     Puce,
+    SautDePage,
     Tableau,
     Titre,
     nettoyer,
@@ -26,6 +31,8 @@ W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 V = "urn:schemas-microsoft-com:vml"
+WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+EMU_PAR_MM = 36000
 
 
 def _w(nom: str) -> str:
@@ -74,8 +81,11 @@ def lire_avec_page(chemin, image_verifiee) -> tuple[list[Bloc], Page | None]:
 
     document = docx.Document(str(chemin))
     lecteur = _Lecteur(document, image_verifiee)
-    lecteur.conteneur(document.element.body)
-    return lecteur.blocs, lecteur.page(document.element.body)
+    corps = document.element.body
+    lecteur.conteneur(corps)
+    while lecteur.blocs and isinstance(lecteur.blocs[-1], SautDePage):
+        lecteur.blocs.pop()  # un saut tout à la fin ne ferait qu'une page blanche
+    return lecteur.blocs, lecteur.page(corps)
 
 
 def _points(valeur: str | None) -> float | None:
@@ -97,8 +107,11 @@ class _Lecteur:
         self.defaut_alignement: str | None = None
         self.defauts_espace: dict = {}
         self.vides_en_attente: list = []  # les lignes vides avant le prochain bloc
+        self.champs: list[dict] = []  # les champs ouverts : { PAGE }, { NUMPAGES }…
+        self.dans_zone = False  # en train de lire un en-tête ou un pied de page
         self._lire_styles(document)
         self.tabulation = self._tabulation(document)
+        self.compatibilite = self._compatibilite(document)
         self.listes = self._lire_listes()
         self.compteurs: dict[str, list[int]] = {}
         self._cache_texte: dict[str, dict] = {}
@@ -172,6 +185,9 @@ class _Lecteur:
                 "plan": _val(ppr.find(_w("outlineLvl"))) if ppr is not None else None,
                 "liste": self._numpr(numpr),
                 "espace": self._espace_ppr(ppr),
+                "saut": _vrai(ppr.find(_w("pageBreakBefore"))) if ppr is not None else None,
+                "bordures": _bordures(style.find(f"{_w('tblPr')}/{_w('tblBorders')}")),
+                "tableau": _reglages_tableau(style.find(_w("tblPr"))),
             }
             if style.get(_w("type")) == "paragraph" and style.get(_w("default")) in ("1", "true"):
                 self.defaut_paragraphe = identifiant
@@ -185,6 +201,18 @@ class _Lecteur:
             return 36.0
         valeur = _points(_val(reglage))
         return valeur if valeur and valeur > 0 else 36.0
+
+    @staticmethod
+    def _compatibilite(document) -> int:
+        """La version de Word dont le document suit la mise en page (15 : Word 2013 et après)."""
+        try:
+            for reglage in document.settings.element.iter(_w("compatSetting")):
+                if _val(reglage, "name") == "compatibilityMode":
+                    valeur = _val(reglage) or ""
+                    return int(valeur) if valeur.isdigit() else 15
+        except (KeyError, AttributeError, NotImplementedError):
+            return 15
+        return 12  # pas de réglage : un document de Word 2007
 
     @staticmethod
     def _espace_ppr(ppr) -> dict:
@@ -244,11 +272,40 @@ class _Lecteur:
             return round(valeur / 72 * 25.4, 2) if valeur and valeur > 0 else defaut
 
         page = Page(mm(taille, "w", 210), mm(taille, "h", 297), mm(marges, "top", 22),
-                    mm(marges, "bottom", 22), mm(marges, "left", 25), mm(marges, "right", 25))
+                    mm(marges, "bottom", 22), mm(marges, "left", 25), mm(marges, "right", 25),
+                    mm(marges, "header", 12.5), mm(marges, "footer", 12.5))
         utile = (page.largeur - page.gauche - page.droite, page.hauteur - page.haut - page.bas)
         if min(utile) < 20:
             return None  # des marges qui ne laissent pas de place : on garde la page habituelle
+        references: dict[tuple[str, str], str] = {}
+        for genre in ("header", "footer"):
+            for reference in section.findall(_w(f"{genre}Reference")):
+                lien = reference.get(f"{{{R}}}id")
+                if lien:
+                    references[genre, _val(reference, "type") or "default"] = lien
+        page.entete = self._zone(references.get(("header", "default")))
+        page.pied = self._zone(references.get(("footer", "default")))
+        if _vrai(section.find(_w("titlePg"))):
+            page.premiere_differente = True
+            page.entete_premiere = self._zone(references.get(("header", "first")))
+            page.pied_premiere = self._zone(references.get(("footer", "first")))
         return page
+
+    def _zone(self, lien: str | None) -> list[Bloc]:
+        """Les blocs d'un en-tête ou d'un pied de page."""
+        partie = self.part.related_parts.get(lien) if lien else None
+        element = getattr(partie, "element", None)
+        if element is None:
+            return []
+        sauve = self.part, self.blocs, self.vides_en_attente, self.champs
+        self.part, self.blocs, self.vides_en_attente, self.champs = partie, [], [], []
+        self.dans_zone = True
+        try:
+            self.conteneur(element)
+            return [b for b in self.blocs if not isinstance(b, SautDePage)]
+        finally:
+            self.part, self.blocs, self.vides_en_attente, self.champs = sauve
+            self.dans_zone = False
 
     def _chaine(self, identifiant: str | None) -> list[dict]:
         """Le style et ses parents, du plus lointain au plus proche."""
@@ -352,16 +409,39 @@ class _Lecteur:
                 contenu = enfant.find(_w("sdtContent"))
                 self.conteneur(contenu if contenu is not None else enfant)
 
+    def _saut(self) -> None:
+        if self.blocs and not isinstance(self.blocs[-1], SautDePage):
+            self.blocs.append(SautDePage())
+        self.vides_en_attente = []  # des lignes vides en bas d'une page ne décalent rien
+
     def paragraphe(self, p) -> None:
         ppr = p.find(_w("pPr"))
         style = _val(ppr.find(_w("pStyle"))) if ppr is not None else None
         style = style if style in self.styles else self.defaut_paragraphe
+        saut = _vrai(ppr.find(_w("pageBreakBefore"))) if ppr is not None else None
+        if saut if saut is not None else self._reglage(style, "saut"):
+            self._saut()
         images: list[Image] = []
         texte_du_style = self._texte_du_style(style)
-        morceaux = nettoyer(self.morceaux(p, texte_du_style, images))
+        parties = _couper_pages(self.morceaux(p, texte_du_style, images))
+        if len(parties) == 1:
+            self._paragraphe(parties[0], images, ppr, style, texte_du_style, True)
+        else:  # un saut de page au milieu du paragraphe : la suite va sur la page suivante
+            for index, morceaux in enumerate(parties):
+                if index:
+                    self._saut()
+                if morceaux or (images and index == len(parties) - 1):
+                    self._paragraphe(morceaux, images if index == len(parties) - 1 else [],
+                                     ppr, style, texte_du_style, index == 0)
+        section = ppr.find(_w("sectPr")) if ppr is not None else None
+        if section is not None and _val(section.find(_w("type"))) != "continuous":
+            self._saut()  # la fin d'une section : la suivante commence sur une autre page
+
+    def _paragraphe(self, morceaux: Ligne, images: list[Image], ppr, style: str | None,
+                    texte_du_style: dict, premier: bool) -> None:
         liste = self._numpr(ppr.find(_w("numPr")) if ppr is not None else None)
         liste = liste or self._reglage(style, "liste")
-        liste = liste if liste and liste[0] != "0" else None
+        liste = liste if liste and liste[0] != "0" and premier else None
         espacement = self._espacement(style, ppr, liste)
         if not morceaux and not images:
             # Une ligne vide : Word lui donne la hauteur d'une ligne, plus ses espacements.
@@ -373,10 +453,14 @@ class _Lecteur:
                                           taille * espacement.interligne, police))
             return
         espacement.vides, self.vides_en_attente = self.vides_en_attente, []
+        jc = _val(ppr.find(_w("jc"))) if ppr is not None else None
+        jc = jc or self._reglage(style, "jc")
+        alignement = _ALIGNEMENTS.get(jc or "", None) if jc else self.defaut_alignement
+        for image in images:
+            image.alignement = alignement
+            if not morceaux:  # une image seule : les espacements du paragraphe sont les siens
+                image.espacement = espacement
         if morceaux:
-            jc = _val(ppr.find(_w("jc"))) if ppr is not None else None
-            jc = jc or self._reglage(style, "jc")
-            alignement = _ALIGNEMENTS.get(jc or "", None) if jc else self.defaut_alignement
             niveau_titre = self._niveau_titre(ppr, style)
             puce = self._puce(*liste) if liste else None
             if niveau_titre:
@@ -409,7 +493,14 @@ class _Lecteur:
             balise = enfant.tag
             if balise == _w("r"):
                 resultat += self._run(enfant, herite, images)
-            elif balise in (_w("hyperlink"), _w("smartTag"), _w("ins"), _w("fldSimple"),
+            elif balise == _w("fldSimple"):
+                contenu = self.morceaux(enfant, herite, images)
+                jeton = self._jeton(enfant.get(_w("instr")) or "")
+                if jeton:  # le numéro de page, avec l'apparence du texte affiché
+                    modele = contenu[0] if contenu else Morceau("", *self._apparence(herite))
+                    contenu = [modele.copie(jeton)]
+                resultat += contenu
+            elif balise in (_w("hyperlink"), _w("smartTag"), _w("ins"),
                             _w("customXml"), _w("moveTo"), _w("bdo"), _w("dir")):
                 resultat += self.morceaux(enfant, herite, images)
             elif balise == _w("sdt"):
@@ -427,16 +518,23 @@ class _Lecteur:
         proprietes.update(self._texte_rpr(rpr))
         if rpr is not None and _vrai(rpr.find(_w("vanish"))):
             return []  # texte masqué
-        morceau = Morceau("", proprietes.get("gras", False), proprietes.get("italique", False),
-                          proprietes.get("souligne", False), proprietes.get("police"),
-                          proprietes.get("taille"), proprietes.get("couleur"))
+        morceau = Morceau("", *self._apparence(proprietes))
         textes: list[str] = []
         for enfant in run:
             balise = enfant.tag
-            if balise == _w("t"):
+            if balise == _w("fldChar"):
+                self._champ(_val(enfant, "fldCharType"), textes)
+            elif balise == _w("instrText"):
+                if self.champs and not self.champs[-1]["resultat"]:
+                    self.champs[-1]["code"] += enfant.text or ""
+            elif any(champ["remplace"] for champ in self.champs):
+                continue  # le texte gardé par Word (« 1 ») : remplacé par le vrai numéro
+            elif balise == _w("t"):
                 textes.append(enfant.text or "")
-            elif balise == _w("tab"):
+            elif balise in (_w("tab"), _w("ptab")):
                 textes.append("\t")
+            elif balise == _w("br") and _val(enfant, "type") == "page":
+                textes.append("\f")
             elif balise in (_w("br"), _w("cr")):
                 textes.append("\n")
             elif balise == _w("noBreakHyphen"):
@@ -454,24 +552,91 @@ class _Lecteur:
             texte, morceau.police = symbole_lisible(texte), None
         return [morceau.copie(texte)] if texte else []
 
+    @staticmethod
+    def _apparence(proprietes: dict) -> tuple:
+        return (proprietes.get("gras", False), proprietes.get("italique", False),
+                proprietes.get("souligne", False), proprietes.get("police"),
+                proprietes.get("taille"), proprietes.get("couleur"))
+
+    def _jeton(self, code: str) -> str:
+        """Dans un en-tête ou un pied : { PAGE } et { NUMPAGES } deviennent des numéros."""
+        if not self.dans_zone:
+            return ""
+        mot = (code.split() or [""])[0].upper()
+        return {"PAGE": CHAMP_PAGE, "NUMPAGES": CHAMP_PAGES, "SECTIONPAGES": CHAMP_PAGES}.get(
+            mot, "")
+
+    def _champ(self, genre: str | None, textes: list[str]) -> None:
+        """Un champ de Word : début, code, séparation, texte affiché, fin."""
+        if genre == "begin":
+            self.champs.append({"code": "", "resultat": False, "remplace": False})
+        elif genre in ("separate", "end") and self.champs:
+            champ = self.champs[-1] if genre == "separate" else self.champs.pop()
+            if not champ["resultat"]:
+                champ["resultat"] = True
+                jeton = self._jeton(champ["code"])
+                if jeton:
+                    textes.append(jeton)
+                    champ["remplace"] = True
+
     def _images(self, element) -> list[Image]:
-        liens = [b.get(f"{{{R}}}embed") for b in element.iter(f"{{{A}}}blip")]
-        liens += [i.get(f"{{{R}}}id") for i in element.iter(f"{{{V}}}imagedata")]
         trouvees = []
-        for lien in filter(None, liens):
-            partie = self.part.related_parts.get(lien)
-            image = self.image_verifiee(partie.blob) if partie is not None else None
-            if image:
-                trouvees.append(image)
+        for dessin in [element, *element.iter(f"{{{WP}}}inline", f"{{{WP}}}anchor")]:
+            if dessin is element and dessin.tag == _w("drawing"):
+                continue  # ses images sont dans <wp:inline> ou <wp:anchor>, avec leur taille
+            liens = [b.get(f"{{{R}}}embed") for b in dessin.iter(f"{{{A}}}blip")]
+            liens += [i.get(f"{{{R}}}id") for i in dessin.iter(f"{{{V}}}imagedata")]
+            taille = _taille_dessin(dessin)
+            for lien in filter(None, liens[:1]):
+                partie = self.part.related_parts.get(lien)
+                image = self.image_verifiee(partie.blob) if partie is not None else None
+                if image:
+                    if taille:
+                        image.largeur_mm, image.hauteur_mm = taille
+                    trouvees.append(image)
         return trouvees
 
     def tableau(self, tbl) -> None:
         tableau = Tableau()
+        proprietes = tbl.find(_w("tblPr"))
+        style = _val(proprietes.find(_w("tblStyle"))) if proprietes is not None else None
+        colonnes = [_points(_val(c, "w")) for c in tbl.findall(f"{_w('tblGrid')}/{_w('gridCol')}")]
+        if colonnes and all(c and c > 0 for c in colonnes):
+            tableau.largeurs = [c * 25.4 / 72 for c in colonnes]
+        # Les bordures : celles du style du tableau, puis celles du tableau lui-même.
+        cotes: dict = {}
+        for etape in self._chaine(style):
+            cotes.update(etape.get("bordures") or {})
+        if proprietes is not None:
+            cotes.update(_bordures(proprietes.find(_w("tblBorders"))) or {})
+        visibles = [c for c in cotes.values() if c is not None]
+        tableau.bordures = bool(visibles)
+        if visibles:
+            tableau.trait, tableau.couleur_trait = visibles[0]
+        reglages = {"retrait": 0.0, "marge": 108 / 20}  # Word : 0,19 cm autour du texte
+        for etape in self._chaine(style):
+            reglages.update(etape.get("tableau") or {})
+        reglages.update(_reglages_tableau(proprietes))
+        tableau.marge_cellule = reglages["marge"] * 25.4 / 72
+        # Avant Word 2013, c'est le texte de la première colonne qui s'aligne sur la marge.
+        decalage = reglages["marge"] if self.compatibilite < 15 else 0
+        tableau.retrait = (reglages["retrait"] - decalage) * 25.4 / 72
+        jc = _val(proprietes.find(_w("jc"))) if proprietes is not None else None
+        tableau.alignement = _ALIGNEMENTS.get(jc or "")
         for ligne in tbl.iter(_w("tr")):
             if ligne.getparent() is not tbl:
                 continue  # une ligne d'un tableau dans une cellule : lue avec sa cellule
             cellules = []
             for cellule in ligne.findall(_w("tc")):
+                position = (len(tableau.lignes), len(cellules))
+                tcpr = cellule.find(_w("tcPr"))
+                if tcpr is not None:
+                    portee = _val(tcpr.find(_w("gridSpan")))
+                    if portee and portee.isdigit() and int(portee) > 1:
+                        tableau.portees[position] = int(portee)
+                    fond = _val(tcpr.find(_w("shd")), "fill")
+                    if fond and re.fullmatch(r"[0-9A-Fa-f]{6}", fond) and fond.upper() != "FFFFFF":
+                        tableau.fonds[position] = fond.upper()
                 morceaux: Ligne = []
                 for p in cellule.iter(_w("p")):
                     if morceaux:
@@ -480,11 +645,75 @@ class _Lecteur:
                     style = _val(ppr.find(_w("pStyle"))) if ppr is not None else None
                     morceaux += self.morceaux(p, self._texte_du_style(
                         style if style in self.styles else self.defaut_paragraphe), None)
+                morceaux = [m.copie(m.texte.replace("\f", "\n")) for m in morceaux]
                 cellules.append(nettoyer(morceaux))
-            if any(cellules):
+            if cellules:
                 tableau.lignes.append(cellules)
         if tableau.lignes:
             self.blocs.append(tableau)
+
+
+def _couper_pages(morceaux: Ligne) -> list[Ligne]:
+    """Coupe le paragraphe à chaque saut de page (« \\f »)."""
+    parties: list[Ligne] = [[]]
+    for morceau in morceaux:
+        for index, texte in enumerate(morceau.texte.split("\f")):
+            if index:
+                parties.append([])
+            if texte:
+                parties[-1].append(morceau.copie(texte))
+    return [nettoyer(partie) for partie in parties]
+
+
+def _reglages_tableau(proprietes) -> dict:
+    """Retrait du tableau et marge gauche des cellules, en points, s'ils sont écrits."""
+    if proprietes is None:
+        return {}
+    reglages = {}
+    retrait = proprietes.find(_w("tblInd"))
+    if retrait is not None and _val(retrait, "type") in (None, "dxa"):
+        if (valeur := _points(_val(retrait, "w"))) is not None:
+            reglages["retrait"] = valeur
+    marge = proprietes.find(f"{_w('tblCellMar')}/{_w('left')}")
+    if marge is None:
+        marge = proprietes.find(f"{_w('tblCellMar')}/{_w('start')}")
+    if marge is not None and _val(marge, "type") in (None, "dxa"):
+        if (valeur := _points(_val(marge, "w"))) is not None and valeur >= 0:
+            reglages["marge"] = valeur
+    return reglages
+
+
+def _bordures(element) -> dict | None:
+    """Les côtés d'un <w:tblBorders> : (épaisseur en points, couleur), ou None s'il n'y en a pas."""
+    if element is None:
+        return None
+    cotes: dict = {}
+    for cote in element:
+        nom = cote.tag.rsplit("}", 1)[-1]
+        if _val(cote) in ("nil", "none", None):
+            cotes[nom] = None
+            continue
+        taille = _val(cote, "sz")
+        couleur = _val(cote, "color")
+        epaisseur = int(taille) / 8 if taille and taille.isdigit() and int(taille) else 0.5
+        couleur = couleur.upper() if couleur and re.fullmatch(r"[0-9A-Fa-f]{6}", couleur) else None
+        cotes[nom] = (max(0.25, min(epaisseur, 6.0)), None if couleur == "000000" else couleur)
+    return cotes
+
+
+def _taille_dessin(dessin) -> tuple[float, float] | None:
+    """La taille d'une image dans la page, en millimètres."""
+    etendue = dessin.find(f"{{{WP}}}extent")
+    if etendue is not None:
+        largeur, hauteur = etendue.get("cx"), etendue.get("cy")
+        if largeur and hauteur and largeur.isdigit() and hauteur.isdigit() and int(largeur):
+            return int(largeur) / EMU_PAR_MM, int(hauteur) / EMU_PAR_MM
+        return None
+    for forme in dessin.iter(f"{{{V}}}shape"):  # les anciennes images : « width:120pt »
+        styles = dict(re.findall(r"([\w-]+)\s*:\s*([\d.]+)pt", forme.get("style") or ""))
+        if "width" in styles and "height" in styles:
+            return float(styles["width"]) * 25.4 / 72, float(styles["height"]) * 25.4 / 72
+    return None
 
 
 def _vrai_attribut(element, nom: str) -> bool:

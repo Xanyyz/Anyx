@@ -2,7 +2,8 @@
 
 Chaque format est lu vers ce modèle, puis écrit à partir de lui. C'est ce qui permet de
 convertir les documents sans Word ni LibreOffice. La mise en page est simplifiée, mais les
-polices, tailles, couleurs, alignements et symboles de puces du document sont gardés.
+polices, tailles, couleurs, alignements, symboles de puces, espacements, sauts de page,
+en-têtes et pieds de page, tableaux et tailles d'images du document sont gardés.
 """
 
 from dataclasses import dataclass, field
@@ -52,9 +53,14 @@ class Espacement:
     tabulation: float = 36.0  # taquets par défaut : après une puce, le texte va au suivant
 
 
+# Dans un en-tête ou un pied de page : le numéro de la page, et le nombre de pages.
+CHAMP_PAGE = "\ue0f0"
+CHAMP_PAGES = "\ue0f1"
+
+
 @dataclass
 class Page:
-    """Format et marges de la page, en millimètres."""
+    """Format et marges de la page, en millimètres, avec l'en-tête et le pied de page."""
 
     largeur: float = 210
     hauteur: float = 297
@@ -62,6 +68,13 @@ class Page:
     bas: float = 22
     gauche: float = 25
     droite: float = 25
+    entete_marge: float = 12.5  # du haut de la feuille au haut de l'en-tête
+    pied_marge: float = 12.5  # du bas du pied de page au bas de la feuille
+    entete: list = field(default_factory=list)
+    pied: list = field(default_factory=list)
+    premiere_differente: bool = False  # « première page différente »
+    entete_premiere: list = field(default_factory=list)
+    pied_premiere: list = field(default_factory=list)
 
 
 @dataclass
@@ -94,17 +107,36 @@ class Puce:
 @dataclass
 class Tableau:
     lignes: list[list[Ligne]] = field(default_factory=list)
+    largeurs: list[float] | None = None  # des colonnes, en millimètres
+    bordures: bool | None = None  # None : non précisé, l'écrivain met un quadrillage
+    trait: float = 0.5  # épaisseur des bordures, en points
+    couleur_trait: str | None = None  # « 999999 » ; None : noir
+    fonds: dict[tuple[int, int], str] = field(default_factory=dict)  # (ligne, cellule) : couleur
+    portees: dict[tuple[int, int], int] = field(default_factory=dict)  # cellules fusionnées
+    alignement: str | None = None  # du tableau dans la page
+    retrait: float = 0  # de la bordure gauche par rapport à la marge, en millimètres
+    marge_cellule: float = 1.9  # à gauche et à droite du texte de chaque cellule, en millimètres
 
     @property
     def colonnes(self) -> int:
-        return max((len(ligne) for ligne in self.lignes), default=0)
+        return max((sum(self.portees.get((i, j), 1) for j in range(len(ligne)))
+                    for i, ligne in enumerate(self.lignes)), default=0)
 
 
 @dataclass
 class Image:
     donnees: bytes  # PNG ou JPEG, déjà vérifié par Pillow
-    largeur: int
+    largeur: int  # en pixels
     hauteur: int
+    largeur_mm: float | None = None  # la taille donnée dans le document, si elle l'est
+    hauteur_mm: float | None = None
+    alignement: str | None = None
+    espacement: "Espacement | None" = None  # celui du paragraphe qui contient l'image
+
+
+@dataclass
+class SautDePage:
+    """La suite commence sur une nouvelle page."""
 
 
 @dataclass
@@ -112,7 +144,7 @@ class Code:
     texte: str
 
 
-Bloc = Titre | Paragraphe | Puce | Tableau | Image | Code
+Bloc = Titre | Paragraphe | Puce | Tableau | Image | Code | SautDePage
 
 
 def texte_de(morceaux: Ligne) -> str:

@@ -2,13 +2,26 @@
 et format de page sont gardés."""
 
 import re
+import zipfile
 
 import pypdfium2 as pdfium
 import pytest
 
 from anyx.moteur import doc_docx, doc_ecriture, doc_lecture, documents, polices
-from anyx.moteur.doc_modele import Espacement, Morceau, Paragraphe, Puce, Titre
-from tests.exemples_docx import creer_docx_cours
+from anyx.moteur.doc_modele import (
+    CHAMP_PAGE,
+    CHAMP_PAGES,
+    Espacement,
+    Image,
+    Morceau,
+    Paragraphe,
+    Puce,
+    SautDePage,
+    Tableau,
+    Titre,
+    texte_de,
+)
+from tests.exemples_docx import creer_docx_cours, creer_docx_mise_en_page
 from tests.test_cas_limites import lancer
 
 
@@ -211,3 +224,100 @@ def test_pdf_par_python_place_le_texte_comme_word(cours, tmp_path):
         assert positions["Aphasie :"][1] == pytest.approx(35.5, abs=0.6)
         assert positions["Lésion"][1] == pytest.approx(89.3, abs=0.6)
         assert positions["Lobe orbitofrontal"][1] == pytest.approx(112.7, abs=0.6)
+
+
+# --- Sauts de page, en-têtes et pieds, tableaux, images -------------------------------------
+
+@pytest.fixture
+def mise_en_page(tmp_path):
+    from PIL import Image as Pil
+
+    image = tmp_path / "carre.png"
+    Pil.new("RGB", (400, 200), (200, 60, 60)).save(image)
+    return creer_docx_mise_en_page(tmp_path / "mise-en-page.docx", image)
+
+
+def test_mise_en_page_lue(mise_en_page):
+    blocs, page = doc_lecture.lire_docx_avec_page(mise_en_page)
+    assert sum(isinstance(b, SautDePage) for b in blocs) == 2
+    assert texte_de(page.entete[0].morceaux) == "Cours de neurologie"
+    assert page.entete[0].alignement == "droite"
+    assert texte_de(page.pied[0].morceaux) == f"Page {CHAMP_PAGE} sur {CHAMP_PAGES}"
+    assert page.premiere_differente and page.entete_premiere == []
+    assert texte_de(page.pied_premiere[0].morceaux) == "Couverture"
+    tableau = next(b for b in blocs if isinstance(b, Tableau))
+    assert [round(x) for x in tableau.largeurs] == [30, 50, 40]
+    assert tableau.bordures is True and tableau.fonds == {(0, 0): "D9E2F3"}
+    assert tableau.portees == {(2, 1): 2} and tableau.colonnes == 3
+    assert tableau.retrait == pytest.approx(-1.9, abs=0.05)  # un document de Word 2010
+    image = next(b for b in blocs if isinstance(b, Image))
+    assert (round(image.largeur_mm), round(image.hauteur_mm)) == (50, 25)
+    assert image.alignement == "centre" and image.espacement.apres == 10
+
+
+def test_saut_de_page_au_milieu_d_un_paragraphe(tmp_path):
+    import docx as python_docx
+    from docx.enum.text import WD_BREAK
+
+    document = python_docx.Document()
+    paragraphe = document.add_paragraph("Avant")
+    paragraphe.add_run().add_break(WD_BREAK.PAGE)
+    paragraphe.add_run("Après")
+    document.add_page_break()  # tout à la fin : pas de page blanche
+    document.save(tmp_path / "saut.docx")
+    blocs = doc_lecture.lire_docx(tmp_path / "saut.docx")
+    assert [type(b).__name__ for b in blocs] == ["Paragraphe", "SautDePage", "Paragraphe"]
+    assert [texte_de(b.morceaux) for b in blocs if isinstance(b, Paragraphe)] == ["Avant", "Après"]
+
+
+def test_pdf_mise_en_page_comme_word(mise_en_page, tmp_path):
+    blocs, page = doc_lecture.lire_docx_avec_page(mise_en_page)
+    sortie = tmp_path / "mise-en-page.pdf"
+    doc_ecriture.ecrire_pdf(blocs, sortie, "x", page)
+    with pdfium.PdfDocument(sortie) as pdf:
+        textes = [pdf[i].get_textpage().get_text_range() for i in range(len(pdf))]
+        images = [o for o in pdf[2].get_objects() if o.type == 3]
+        gauche, bas, droite, haut = images[0].get_bounds()
+    assert len(textes) == 3
+    assert "Couverture" in textes[0] and "Cours de neurologie" not in textes[0]
+    assert "Page 2 sur 3" in textes[1] and "Cours de neurologie" in textes[1]
+    assert "Page 3 sur 3" in textes[2] and "Troisième page" in textes[2]
+    assert round((droite - gauche) * 25.4 / 72) == 50 and round((haut - bas) * 25.4 / 72) == 25
+    assert (gauche + droite) / 2 * 25.4 / 72 == pytest.approx(215.9 / 2, abs=0.5)  # centrée
+
+    if polices.fichiers_famille("Cambria") and polices.fichiers_famille("Calibri"):
+        # Mesures relevées sur le PDF que Word fait du même document : (page, x, y) en mm.
+        attendus = {"Cours de": (2, 151.1, 13.8), "Page 2": (2, 98.1, 263.3),
+                    "Première": (1, 32.1, 35.5), "Lobe": (2, 31.9, 33.6),
+                    "Occipital": (2, 32.0, 43.0), "Après": (3, 31.8, 64.5)}
+        with pdfium.PdfDocument(sortie) as pdf:
+            for repere, (numero, x, y) in attendus.items():
+                feuille = pdf[numero - 1]
+                texte = feuille.get_textpage()
+                g, _b, _d, h = texte.get_charbox(texte.get_text_range().index(repere))
+                assert g * 25.4 / 72 == pytest.approx(x, abs=0.8), repere
+                assert (feuille.get_height() - h) * 25.4 / 72 == pytest.approx(y, abs=0.8), repere
+
+
+def test_autres_formats_gardent_sauts_et_images(mise_en_page, tmp_path):
+    blocs = doc_lecture.lire_docx(mise_en_page)
+    doc_ecriture.ecrire_docx(blocs, tmp_path / "copie.docx")
+    doc_ecriture.ecrire_html(blocs, tmp_path / "copie.html", "copie")
+    doc_ecriture.ecrire_odt(blocs, tmp_path / "copie.odt")
+    doc_ecriture.ecrire_txt(blocs, tmp_path / "copie.txt")
+    with zipfile.ZipFile(tmp_path / "copie.docx") as archive:
+        assert archive.read("word/document.xml").count(b'w:type="page"') == 2
+    page_html = (tmp_path / "copie.html").read_text(encoding="utf-8")
+    assert page_html.count("break-after:page") == 2 and "width:5.00cm" in page_html
+    with zipfile.ZipFile(tmp_path / "copie.odt") as archive:
+        assert b'fo:break-after="page"' in archive.read("content.xml")
+    assert "Après l'image." in (tmp_path / "copie.txt").read_text(encoding="utf-8")
+
+
+def test_police_rangee_dans_une_collection():
+    cambria = polices.fichiers_famille("Cambria")
+    if "" not in cambria:
+        pytest.skip("Cambria n'est pas sur ce PC")
+    assert cambria[""].suffix.lower() == ".ttc"
+    assert polices.hauteur_de_ligne(cambria[""]) == pytest.approx(1.172, abs=0.01)
+    assert polices.fichiers_famille("Cambria Math")[""].numero == 1

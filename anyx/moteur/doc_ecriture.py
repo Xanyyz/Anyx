@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 
 from .doc_modele import (
+    CHAMP_PAGE,
+    CHAMP_PAGES,
     Bloc,
     Code,
     Espacement,
@@ -18,6 +20,7 @@ from .doc_modele import (
     Page,
     Paragraphe,
     Puce,
+    SautDePage,
     Tableau,
     Titre,
     texte_de,
@@ -27,6 +30,19 @@ from .doc_modele import (
 logging.getLogger("fontTools.subset").setLevel(logging.ERROR)
 
 LARGEUR_IMAGE_CM = 16.0  # largeur utile d'une page A4 avec des marges de 2,5 cm
+
+
+def _taille_image_cm(image: Image) -> tuple[float, float]:
+    """La taille de l'image dans le document s'il la donne, sinon 96 points par pouce ;
+    jamais plus large que la page."""
+    if image.largeur_mm and image.hauteur_mm:
+        largeur, hauteur = image.largeur_mm / 10, image.hauteur_mm / 10
+    else:
+        largeur = image.largeur / 96 * 2.54
+        hauteur = largeur * image.hauteur / max(1, image.largeur)
+    if largeur > LARGEUR_IMAGE_CM:
+        largeur, hauteur = LARGEUR_IMAGE_CM, hauteur * LARGEUR_IMAGE_CM / largeur
+    return largeur, hauteur
 
 
 def _puce_texte(puce: Puce) -> str:
@@ -52,7 +68,8 @@ def ecrire_txt(blocs: list[Bloc], chemin: Path) -> None:
             parties.append(bloc.texte)
     # Les éléments d'une même liste restent collés ; le reste est séparé par une ligne vide.
     texte, precedent = "", None
-    for bloc, partie in zip((b for b in blocs if not isinstance(b, Image)), parties, strict=True):
+    ecrits = (b for b in blocs if not isinstance(b, Image | SautDePage))
+    for bloc, partie in zip(ecrits, parties, strict=True):
         if texte:
             texte += "\n" if isinstance(bloc, Puce) and isinstance(precedent, Puce) else "\n\n"
         texte += partie
@@ -142,7 +159,11 @@ def ecrire_html(blocs: list[Bloc], chemin: Path, titre: str) -> None:
         elif isinstance(bloc, Image):
             type_mime = "image/jpeg" if bloc.donnees[:2] == b"\xff\xd8" else "image/png"
             donnees = base64.b64encode(bloc.donnees).decode("ascii")
-            corps.append(f'<p><img src="data:{type_mime};base64,{donnees}" alt=""></p>')
+            largeur = _taille_image_cm(bloc)[0]
+            corps.append(f"<p{_attribut_alignement(bloc.alignement)}><img src=\"data:{type_mime};"
+                         f'base64,{donnees}" alt="" style="width:{largeur:.2f}cm"></p>')
+        elif isinstance(bloc, SautDePage):
+            corps.append('<div style="break-after:page"></div>')
         elif isinstance(bloc, Code):
             corps.append(f"<pre>{html.escape(bloc.texte)}</pre>")
     fermer_listes(0)
@@ -182,8 +203,11 @@ def ecrire_docx(blocs: list[Bloc], chemin: Path) -> None:
                 for j, cellule in enumerate(ligne):
                     _runs_docx(tableau.cell(i, j).paragraphs[0], cellule)
         elif isinstance(bloc, Image):
-            largeur = min(LARGEUR_IMAGE_CM, bloc.largeur / 96 * 2.54)
-            document.add_picture(io.BytesIO(bloc.donnees), width=Cm(largeur))
+            largeur, hauteur = _taille_image_cm(bloc)
+            document.add_picture(io.BytesIO(bloc.donnees), width=Cm(largeur), height=Cm(hauteur))
+            _runs_docx(document.paragraphs[-1], [], bloc.alignement)
+        elif isinstance(bloc, SautDePage):
+            document.add_page_break()
         elif isinstance(bloc, Code):
             paragraphe = document.add_paragraph()
             run = paragraphe.add_run(bloc.texte)
@@ -315,6 +339,9 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
     code = Style(name="Code", family="paragraph")
     code.addElement(TextProperties(fontname="Consolas", fontfamily="Consolas", fontsize="10pt"))
     document.styles.addElement(code)
+    saut = Style(name="SautDePage", family="paragraph")
+    saut.addElement(ParagraphProperties(breakafter="page"))
+    document.automaticstyles.addElement(saut)
     bordure = Style(name="Cellule", family="table-cell")
     bordure.addElement(TableCellProperties(border="0.5pt solid #999999", padding="0.1cm"))
     document.automaticstyles.addElement(bordure)
@@ -349,9 +376,9 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
             lien = document.addPicture(f"Pictures/image{numero_image}.{ext}",
                                        "image/jpeg" if ext == "jpg" else "image/png",
                                        bloc.donnees)
-            largeur = min(LARGEUR_IMAGE_CM, bloc.largeur / 96 * 2.54)
-            hauteur = largeur * bloc.hauteur / max(1, bloc.largeur)
-            element = text.P()
+            largeur, hauteur = _taille_image_cm(bloc)
+            style = aligne(None, bloc.alignement)
+            element = text.P(stylename=style) if style is not None else text.P()
             cadre = draw.Frame(width=f"{largeur:.2f}cm", height=f"{hauteur:.2f}cm",
                                anchortype="as-char")
             cadre.addElement(draw.Image(href=lien))
@@ -359,6 +386,8 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
         elif isinstance(bloc, Code):
             element = text.P(stylename=code)
             remplir(element, [Morceau(bloc.texte)])
+        elif isinstance(bloc, SautDePage):
+            element = text.P(stylename=saut)
         else:
             continue
         document.text.addElement(element)
@@ -416,7 +445,8 @@ class _PolicesPdf:
             for style in ("", "B", "I", "BI"):
                 # Sans fichier gras ou italique, on prend le plus proche plutôt que rien.
                 fichier = fichiers.get(style) or fichiers.get(style[:1]) or fichiers[""]
-                self.pdf.add_font(famille, style, fichier)
+                self.pdf.add_font(famille, style, fichier,
+                                  collection_font_number=getattr(fichier, "numero", 0))
         except Exception:  # noqa: BLE001 - une police que fpdf2 ne sait pas lire : Arial
             logging.getLogger(__name__).info("Police %s illisible : Arial à la place", nom)
             return "Texte"
@@ -451,35 +481,135 @@ def ecrire_pdf(blocs: list[Bloc], chemin: Path, titre: str, page: Page | None = 
     pdf.set_auto_page_break(True, margin=page.bas)
     pdf.set_title(titre)
     pdf.set_creator("Anyx")
-    polices = _PolicesPdf(pdf, blocs)
+    zones = [page.entete, page.pied, page.entete_premiere, page.pied_premiere]
+    polices = _PolicesPdf(pdf, blocs + [b for zone in zones for b in zone])
     pdf.c_margin = 0  # le texte commence pile à la marge, comme dans Word
     pdf.add_page()
-    precedent = None
+    precedent, apres_saut = None, False
     for bloc in blocs:
+        if isinstance(bloc, SautDePage):
+            pdf.add_page()
+            precedent, apres_saut = None, True
+            continue
         espace = _espace_avant(bloc, precedent, polices)
-        if isinstance(bloc, Titre):
-            _ecrire_texte(pdf, polices, bloc.morceaux, _TAILLES_TITRE[min(bloc.niveau, 6)],
-                          bloc.alignement, espace, titre=True, espacement=bloc.espacement)
-        elif isinstance(bloc, Paragraphe):
-            _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
-                          espacement=bloc.espacement)
-        elif isinstance(bloc, Puce):
-            _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
-                          puce=bloc)
-        elif isinstance(bloc, Tableau):
-            pdf.ln(espace)
-            _ecrire_tableau(pdf, polices, bloc)
-        elif isinstance(bloc, Image):
-            pdf.ln(espace)
-            largeur = min(pdf.epw, bloc.largeur / 96 * 25.4)
-            pdf.image(io.BytesIO(bloc.donnees), w=largeur, x=pdf.l_margin)
-        elif isinstance(bloc, Code):
-            pdf.ln(espace)
-            pdf.set_font("Code", "", 9.5)
-            pdf.set_text_color(0)
-            pdf.multi_cell(0, 4.8, bloc.texte, new_x="LMARGIN", new_y="NEXT")
+        if precedent is None:
+            # Comme Word : en haut de la première page, l'espace avant du paragraphe est
+            # gardé ; après un saut de page, il ne l'est pas.
+            pdf.set_y(pdf.t_margin + (0 if apres_saut else espace))
+            espace = 0
+        _ecrire_bloc(pdf, polices, bloc, espace)
         precedent = bloc
+    if any(zones):
+        _ecrire_entetes(pdf, polices, page)
     pdf.output(str(chemin))
+
+
+def _ecrire_bloc(pdf, polices: "_PolicesPdf", bloc: Bloc, espace: float) -> None:
+    if isinstance(bloc, Titre):
+        _ecrire_texte(pdf, polices, bloc.morceaux, _TAILLES_TITRE[min(bloc.niveau, 6)],
+                      bloc.alignement, espace, titre=True, espacement=bloc.espacement)
+    elif isinstance(bloc, Paragraphe):
+        _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
+                      espacement=bloc.espacement)
+    elif isinstance(bloc, Puce):
+        _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
+                      puce=bloc)
+    elif isinstance(bloc, Tableau):
+        pdf.ln(espace)
+        _ecrire_tableau(pdf, polices, bloc)
+    elif isinstance(bloc, Image):
+        pdf.ln(espace)
+        _ecrire_image(pdf, bloc)
+    elif isinstance(bloc, Code):
+        pdf.ln(espace)
+        pdf.set_font("Code", "", 9.5)
+        pdf.set_text_color(0)
+        pdf.multi_cell(0, 4.8, bloc.texte, new_x="LMARGIN", new_y="NEXT")
+
+
+def _ecrire_image(pdf, image: Image) -> None:
+    if image.largeur_mm and image.hauteur_mm:
+        largeur, hauteur = image.largeur_mm, image.hauteur_mm
+    else:
+        largeur = image.largeur / 96 * 25.4
+        hauteur = largeur * image.hauteur / max(1, image.largeur)
+    if largeur > pdf.epw:
+        largeur, hauteur = pdf.epw, hauteur * pdf.epw / largeur
+    limite = pdf.h - pdf.t_margin - pdf.b_margin
+    if hauteur > limite:  # plus haute qu'une page : réduite pour tenir
+        largeur, hauteur = largeur * limite / hauteur, limite
+    if pdf.get_y() + hauteur > pdf.h - pdf.b_margin:
+        pdf.add_page()
+    x = pdf.l_margin
+    if image.alignement == "centre":
+        x += (pdf.epw - largeur) / 2
+    elif image.alignement == "droite":
+        x += pdf.epw - largeur
+    pdf.image(io.BytesIO(image.donnees), x=x, y=pdf.get_y(), w=largeur, h=hauteur)
+    pdf.set_y(pdf.get_y() + hauteur)
+
+
+def _avec_numeros(bloc: Bloc, numero: int, total: int) -> Bloc:
+    """Le bloc d'un en-tête ou d'un pied, avec les vrais numéros de page à la place des champs."""
+    from dataclasses import replace
+
+    def remplacer(ligne: Ligne) -> Ligne:
+        return [m.copie(m.texte.replace(CHAMP_PAGE, str(numero)).replace(CHAMP_PAGES, str(total)))
+                for m in ligne]
+
+    if isinstance(bloc, Titre | Paragraphe | Puce):
+        return replace(bloc, morceaux=remplacer(bloc.morceaux))
+    if isinstance(bloc, Tableau):
+        return replace(bloc, lignes=[[remplacer(c) for c in ligne] for ligne in bloc.lignes])
+    return bloc
+
+
+def _hauteur_zone(blocs: list[Bloc], polices: "_PolicesPdf") -> float:
+    """La hauteur, en millimètres, qu'un pied de page prendra : pour le poser au bon endroit."""
+    total, precedent = 0.0, None
+    for bloc in blocs:
+        total += _espace_avant(bloc, precedent, polices) if precedent is not None else 0
+        if isinstance(bloc, Titre | Paragraphe | Puce):
+            taille = max((m.taille or TAILLE_TEXTE for m in bloc.morceaux), default=TAILLE_TEXTE)
+            reglages = bloc.espacement
+            premier = bloc.morceaux[0].police if bloc.morceaux else None
+            if reglages is not None and reglages.interligne_pt:
+                ligne = reglages.interligne_pt
+            else:
+                ligne = taille * (reglages.interligne if reglages else INTERLIGNE)
+                ligne *= polices.hauteur(premier)
+            total += ligne * (1 + texte_de(bloc.morceaux).count("\n")) * MM_PAR_POINT
+        elif isinstance(bloc, Tableau):
+            total += len(bloc.lignes) * 5.5
+        elif isinstance(bloc, Image):
+            total += bloc.hauteur_mm or bloc.hauteur / 96 * 25.4
+        precedent = bloc
+    return total
+
+
+def _ecrire_entetes(pdf, polices: "_PolicesPdf", page: Page) -> None:
+    """En-tête et pied de page sur chaque page, une fois le nombre de pages connu."""
+    total = pdf.pages_count
+    pdf.set_auto_page_break(False)
+    for numero in range(1, total + 1):
+        pdf.page = numero
+        premiere = numero == 1 and page.premiere_differente
+        for blocs, en_haut in ((page.entete_premiere if premiere else page.entete, True),
+                               (page.pied_premiere if premiere else page.pied, False)):
+            if not blocs:
+                continue
+            blocs = [_avec_numeros(b, numero, total) for b in blocs]
+            pdf.set_top_margin(min(page.entete_marge, page.haut))  # le texte peut monter jusque-là
+            if en_haut:
+                pdf.set_y(page.entete_marge)
+            else:
+                pdf.set_y(max(page.hauteur / 2,
+                              page.hauteur - page.pied_marge - _hauteur_zone(blocs, polices)))
+            precedent = None
+            for bloc in blocs:
+                espace = _espace_avant(bloc, precedent, polices) if precedent is not None else 0
+                _ecrire_bloc(pdf, polices, bloc, espace)
+                precedent = bloc
 
 
 MM_PAR_POINT = 25.4 / 72
@@ -575,12 +705,59 @@ def _ecrire_texte(pdf, polices: _PolicesPdf, morceaux: Ligne, taille: float,
 
 
 def _ecrire_tableau(pdf, polices: _PolicesPdf, tableau: Tableau) -> None:
-    pdf.set_font(polices.principale, "", 10)
+    """Un tableau avec ses largeurs de colonnes, ses bordures, ses couleurs de fond et ses
+    cellules fusionnées ; chaque cellule prend la police de son texte."""
+    from fpdf.fonts import FontFace
+
+    colonnes = tableau.colonnes
+    if not colonnes:
+        return
+    options: dict = {"text_align": "LEFT", "first_row_as_headings": False, "v_align": "TOP",
+                     "align": {"centre": "CENTER", "droite": "RIGHT"}.get(
+                         tableau.alignement or "", "LEFT")}
+    taille = TAILLE_TEXTE
+    if tableau.largeurs is not None and len(tableau.largeurs) == colonnes:
+        options["col_widths"] = tuple(tableau.largeurs)
+        options["width"] = min(pdf.epw, sum(tableau.largeurs))
+        premiers = [c[0] for ligne in tableau.lignes for c in ligne if c]
+        taille = premiers[0].taille or TAILLE_TEXTE if premiers else TAILLE_TEXTE
+        police = premiers[0].police if premiers else None
+        # Comme Word : une marge à gauche et à droite du texte, rien en haut ni en bas, mais
+        # chaque ligne compte aussi l'épaisseur de sa bordure.
+        marge, trait = tableau.marge_cellule, tableau.trait * MM_PAR_POINT
+        options.update(padding=(trait if tableau.bordures else 0, marge, 0, marge),
+                       line_height=taille * polices.hauteur(police) * MM_PAR_POINT)
+    else:  # un tableau venu d'un HTML ou d'un ODT : simple et lisible
+        taille = 10
+        options.update(padding=1.5, line_height=5)
+    if tableau.bordures is False:
+        options["borders_layout"] = "NONE"
+    pdf.set_draw_color(*_couleur(tableau.couleur_trait))
+    pdf.set_line_width(tableau.trait * MM_PAR_POINT if tableau.bordures else 0.2)
+    pdf.set_font(polices.principale, "", taille)
     pdf.set_text_color(0)
-    with pdf.table(text_align="LEFT", first_row_as_headings=False, line_height=5,
-                   padding=1.5) as grille:
-        for ligne in tableau.lignes:
-            rangee = grille.row()
-            for j in range(tableau.colonnes):
-                rangee.cell(texte_de(ligne[j]) if j < len(ligne) else "")
+    marge_page = pdf.l_margin
+    pdf.set_left_margin(max(0.0, marge_page + tableau.retrait))  # fpdf2 part de la marge
+    with pdf.table(**options) as grille:
+        for i, ligne in enumerate(tableau.lignes):
+            rangee, occupees = grille.row(), 0
+            for j, cellule in enumerate(ligne):
+                portee = min(tableau.portees.get((i, j), 1), colonnes - occupees)
+                if portee <= 0:
+                    break
+                premier = cellule[0] if cellule else Morceau("")
+                style = ("B" if premier.gras else "") + ("I" if premier.italique else "")
+                style += "U" if premier.souligne else ""
+                fond = tableau.fonds.get((i, j))
+                apparence = FontFace(polices.famille(premier.police), style or None,
+                                     premier.taille or taille,
+                                     _couleur(premier.couleur) if premier.couleur else None,
+                                     _couleur(fond) if fond else None)
+                rangee.cell(texte_de(cellule), style=apparence, colspan=portee)
+                occupees += portee
+            for _ in range(colonnes - occupees):
+                rangee.cell("")
+    pdf.set_left_margin(marge_page)
+    pdf.set_draw_color(0)
+    pdf.set_line_width(0.2)
     pdf.set_x(pdf.l_margin)

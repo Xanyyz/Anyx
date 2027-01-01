@@ -101,9 +101,28 @@ _STYLES_NOMMES = {"regular": "", "normal": "", "bold": "B", "italic": "I", "obli
                   "bold italic": "BI", "bold oblique": "BI"}
 
 
+class FichierPolice(type(Path())):
+    """Le fichier d'une police. Dans une collection (.ttc), numero dit laquelle prendre."""
+
+    def __init__(self, *segments, numero: int = 0):
+        super().__init__(*segments)
+        self.numero = numero
+
+
+def _numero(chemin: Path) -> int:
+    return getattr(chemin, "numero", 0)
+
+
 @cache
 def _index_windows() -> dict[str, dict[str, Path]]:
-    """Les polices installées, d'après le registre : « aptos » -> {"": …, "B": …}."""
+    return _registre()[0]
+
+
+@cache
+def _registre() -> tuple[dict[str, dict[str, Path]], dict[str, dict[str, Path]]]:
+    """Les polices installées, d'après le registre : « aptos » -> {"": …, "B": …}.
+    À part, les collections (« Cambria & Cambria Math », dans cambria.ttc)."""
+    collections: dict[str, dict[str, Path]] = {}
     racine = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts"
     perso = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     index: dict[str, dict[str, Path]] = {}
@@ -120,18 +139,43 @@ def _index_windows() -> dict[str, dict[str, Path]]:
                 except OSError:
                     break
                 nom = re.sub(r"\s*\((TrueType|OpenType)\)$", "", str(nom)).strip()
-                if "&" in nom or not isinstance(fichier, str):
-                    continue  # une collection de plusieurs polices (.ttc) : laissée de côté
-                chemin = Path(fichier) if Path(fichier).is_absolute() else dossier / fichier
-                if chemin.suffix.lower() not in (".ttf", ".otf"):
+                if not isinstance(fichier, str):
                     continue
-                style = ""
-                for suffixe, code in _SUFFIXES:
-                    if nom.lower().endswith(suffixe):
-                        nom, style = nom[: -len(suffixe)], code
-                        break
-                index.setdefault(nom.casefold(), {}).setdefault(style, chemin)
-    return index
+                chemin = Path(fichier) if Path(fichier).is_absolute() else dossier / fichier
+                suffixe_fichier = chemin.suffix.lower()
+                if suffixe_fichier not in (".ttf", ".otf", ".ttc"):
+                    continue
+                collection = suffixe_fichier == ".ttc" or "&" in nom
+                for partie in nom.split("&"):
+                    famille, style = _style_du_nom(partie.strip())
+                    rangement = collections if collection else index
+                    rangement.setdefault(famille.casefold(), {}).setdefault(style, chemin)
+    return index, collections
+
+
+def _style_du_nom(nom: str) -> tuple[str, str]:
+    for suffixe, code in _SUFFIXES:
+        if nom.lower().endswith(suffixe):
+            return nom[: -len(suffixe)], code
+    return nom, ""
+
+
+def _dans_collection(chemin: Path, nom: str, style: str) -> FichierPolice | None:
+    """La police « nom » de ce style, dans une collection .ttc."""
+    from fontTools.ttLib import TTLibError
+    from fontTools.ttLib.ttCollection import TTCollection
+
+    try:
+        with TTCollection(str(chemin), lazy=True) as collection:
+            for numero, police in enumerate(collection.fonts):
+                table = police["name"]
+                famille, sous_famille = table.getDebugName(1), table.getDebugName(2)
+                if (famille or "").casefold() == nom.casefold() and _STYLES_NOMMES.get(
+                        (sous_famille or "").lower()) == style:
+                    return FichierPolice(chemin, numero=numero)
+    except (TTLibError, OSError, KeyError, AttributeError):
+        return None
+    return None
 
 
 def _noms_police(chemin: Path) -> tuple[str, str] | None:
@@ -166,13 +210,17 @@ def _famille_office(nom: str) -> dict[str, Path]:
     return trouves
 
 
-@cache
 def _contours_truetype(chemin: Path) -> bool:
     """fpdf2 ne sait écrire que les polices à contours TrueType (table « glyf »)."""
+    return _contours(str(chemin), _numero(chemin))
+
+
+@cache
+def _contours(chemin: str, numero: int) -> bool:
     from fontTools.ttLib import TTFont, TTLibError
 
     try:
-        with TTFont(str(chemin), lazy=True) as police:
+        with TTFont(chemin, lazy=True, fontNumber=numero) as police:
             return "glyf" in police
     except (TTLibError, OSError):
         return False
@@ -185,20 +233,27 @@ def fichiers_famille(nom: str) -> dict[str, Path]:
     trouves = dict(_index_windows().get(nom.casefold(), {}))
     if "" not in trouves:
         trouves = {**_famille_office(nom), **trouves}
+    for style, chemin in _registre()[1].get(nom.casefold(), {}).items():
+        if style not in trouves and (police := _dans_collection(chemin, nom, style)):
+            trouves[style] = police
     return {style: chemin for style, chemin in trouves.items()
             if chemin.is_file() and _contours_truetype(chemin)}
 
 
-@cache
 def hauteur_de_ligne(chemin: Path) -> float:
     """Hauteur d'une ligne simple, en multiple de la taille, comme Word la calcule.
     Une police récente (Aptos) demande qu'on lise ses mesures typographiques
     (drapeau USE_TYPO_METRICS) ; sinon Word prend les mesures Windows, plus l'interligne
     externe que la police prévoit au-delà (Arial, Times)."""
+    return _hauteur(str(chemin), _numero(chemin))
+
+
+@cache
+def _hauteur(chemin: str, numero: int) -> float:
     from fontTools.ttLib import TTFont, TTLibError
 
     try:
-        with TTFont(str(chemin), lazy=True) as police:
+        with TTFont(chemin, lazy=True, fontNumber=numero) as police:
             unites = police["head"].unitsPerEm
             os2, hhea = police["OS/2"], police["hhea"]
             if os2.fsSelection & (1 << 7):

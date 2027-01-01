@@ -45,6 +45,7 @@
     });
     etat.selection = etat.fichiers[0]?.id ?? null;
     etat.ecran = etat.fichiers.length ? "choix" : "depot";
+    $("version-app").textContent = etat.version;
     appliquerTheme();
     afficher();
     // Fichiers donnés au lancement (« Envoyer vers ») et refusés : on dit pourquoi.

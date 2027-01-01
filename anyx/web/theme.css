@@ -80,6 +80,7 @@ p { margin: 0; }
 ul { margin: 0; padding: 0; list-style: none; }
 
 .discret { color: var(--texte-discret); font-size: 12px; }
+.version-app { align-self: flex-end; margin-bottom: 3px; }
 
 :focus-visible { outline: 3px solid var(--texte); outline-offset: 2px; }
 

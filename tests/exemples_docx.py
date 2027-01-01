@@ -72,3 +72,62 @@ def creer_docx_cours(chemin: Path) -> Path:
                            "désinhibition et excitation, et un profil pseudo-dépressif.")
     document.save(chemin)
     return chemin
+
+
+def _champ(paragraphe, code: str, affiche: str) -> None:
+    """Un champ de Word, comme Word l'écrit : début, code, séparation, texte gardé, fin."""
+    for morceau in (f'<w:r {_W}><w:fldChar w:fldCharType="begin"/></w:r>',
+                    f'<w:r {_W}><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>',
+                    f'<w:r {_W}><w:fldChar w:fldCharType="separate"/></w:r>',
+                    f"<w:r {_W}><w:t>{affiche}</w:t></w:r>",
+                    f'<w:r {_W}><w:fldChar w:fldCharType="end"/></w:r>'):
+        paragraphe._p.append(parse_xml(morceau))
+
+
+def creer_docx_mise_en_page(chemin: Path, image: Path) -> Path:
+    """Un document de trois pages : en-tête, pied « Page 1 sur 3 », première page sans en-tête,
+    saut de page, tableau quadrillé avec largeurs, fond et cellules fusionnées, image de 5 cm."""
+    from docx.oxml.ns import qn
+    from docx.shared import Cm
+
+    document = docx.Document()
+    section = document.sections[0]
+    section.different_first_page_header_footer = True
+    section.header.paragraphs[0].text = "Cours de neurologie"
+    section.header.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    pied = section.footer.paragraphs[0]
+    pied.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    pied.add_run("Page ")
+    _champ(pied, "PAGE", "1")
+    pied.add_run(" sur ")
+    _champ(pied, "NUMPAGES", "1")
+    section.first_page_footer.paragraphs[0].text = "Couverture"
+
+    document.add_heading("Première page", level=1)
+    document.add_paragraph("Texte de la couverture.")
+    document.add_page_break()
+    document.add_heading("Deuxième page", level=1)
+    tableau = document.add_table(rows=3, cols=3)
+    tableau.style = "Table Grid"
+    for i, ligne in enumerate([["Lobe", "Rôle", "Lésion"], ["Frontal", "Décision", "Apathie"],
+                               ["Occipital", "Vision", ""]]):
+        for j, texte in enumerate(ligne):
+            tableau.cell(i, j).text = texte
+    for i, largeur in enumerate((Cm(3), Cm(5), Cm(4))):
+        for cellule in tableau.columns[i].cells:
+            cellule.width = largeur
+    grille = tableau._tbl.find(qn("w:tblGrid"))
+    for colonne, largeur in zip(grille, (Cm(3), Cm(5), Cm(4)), strict=True):
+        colonne.set(qn("w:w"), str(int(largeur.twips)))
+    tableau.cell(0, 0).paragraphs[0].runs[0].bold = True
+    tableau.cell(0, 0)._tc.get_or_add_tcPr().append(parse_xml(
+        f'<w:shd {_W} w:val="clear" w:color="auto" w:fill="D9E2F3"/>'))
+    tableau.cell(2, 1).merge(tableau.cell(2, 2))
+    tableau.cell(2, 1).text = "Vision (fusionnée)"
+    titre = document.add_paragraph("Troisième page, par « saut de page avant »")
+    titre.paragraph_format.page_break_before = True
+    document.add_picture(str(image), width=Cm(5))
+    document.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    document.add_paragraph("Après l'image.")
+    document.save(chemin)
+    return chemin
