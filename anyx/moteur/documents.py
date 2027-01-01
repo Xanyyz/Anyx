@@ -185,6 +185,8 @@ def convertir_avec_python(fichier: Fichier, temporaire: Path) -> None:
     try:
         if fichier.format_source == "DOCX":  # Word indique aussi le format de sa page
             blocs, page = doc_lecture.lire_docx_avec_page(fichier.chemin)
+        elif fichier.format_source == "ODT":
+            blocs, page = doc_lecture.lire_odt_avec_page(fichier.chemin)
         else:
             blocs = _LECTEURS[fichier.format_source](fichier.chemin)
     except ErreurConversion:

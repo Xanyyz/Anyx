@@ -131,3 +131,88 @@ def creer_docx_mise_en_page(chemin: Path, image: Path) -> Path:
     document.add_paragraph("Après l'image.")
     document.save(chemin)
     return chemin
+
+
+_NOTES = f"""<w:footnotes {_W}>
+  <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+  <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/>
+    </w:r></w:p></w:footnote>
+  <w:footnote w:id="1"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+    <w:r><w:rPr><w:vertAlign w:val="superscript"/><w:sz w:val="20"/></w:rPr><w:footnoteRef/></w:r>
+    <w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve"> Broca, 1861.</w:t></w:r>
+  </w:p></w:footnote>
+</w:footnotes>"""
+_NOTES_FIN = f"""<w:endnotes {_W}>
+  <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>
+  <w:endnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/>
+    </w:r></w:p></w:endnote>
+  <w:endnote w:id="1"><w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteRef/>
+    </w:r><w:r><w:t xml:space="preserve"> Voir le manuel.</w:t></w:r></w:p></w:endnote>
+</w:endnotes>"""
+
+
+def _partie(document, nom: str, type_contenu: str, relation: str, xml: str) -> None:
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+
+    partie = Part(PackURI(f"/word/{nom}"), type_contenu, xml.encode("utf-8"), document.part.package)
+    document.part.relate_to(partie, relation)
+
+
+def creer_docx_complet(chemin: Path) -> Path:
+    """Notes de bas de page et de fin, lien, exposant et indice, tabulations, zone de texte,
+    puis une section en paysage sur deux colonnes."""
+    from docx.enum.section import WD_ORIENT, WD_SECTION
+    from docx.opc.constants import CONTENT_TYPE, RELATIONSHIP_TYPE
+
+    document = docx.Document()
+    _partie(document, "footnotes.xml", CONTENT_TYPE.WML_FOOTNOTES, RELATIONSHIP_TYPE.FOOTNOTES,
+            _NOTES)
+    _partie(document, "endnotes.xml", CONTENT_TYPE.WML_ENDNOTES, RELATIONSHIP_TYPE.ENDNOTES,
+            _NOTES_FIN)
+    paragraphe = document.add_paragraph("L'aire de Broca")
+    paragraphe._p.append(parse_xml(f'<w:r {_W}><w:rPr><w:vertAlign w:val="superscript"/>'
+                                   '</w:rPr><w:footnoteReference w:id="1"/></w:r>'))
+    paragraphe.add_run(" mesure 4 cm")
+    paragraphe.add_run("2").font.superscript = True
+    paragraphe.add_run(" ; elle consomme de l'O")
+    paragraphe.add_run("2").font.subscript = True
+    paragraphe.add_run(".")
+    paragraphe._p.append(parse_xml(f'<w:r {_W}><w:rPr><w:vertAlign w:val="superscript"/>'
+                                   '</w:rPr><w:endnoteReference w:id="1"/></w:r>'))
+    lien = document.add_paragraph("Site : ")
+    relation = document.part.relate_to("https://www.example.org/cours",
+                                       RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
+    lien._p.append(parse_xml(
+        f'<w:hyperlink {_W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/'
+        f'relationships" r:id="{relation}"><w:r><w:rPr><w:color w:val="0563C1"/>'
+        '<w:u w:val="single"/></w:rPr><w:t>example.org/cours</w:t></w:r></w:hyperlink>'))
+    lien._p.append(parse_xml(f'<w:r {_W}><w:t xml:space="preserve"> (en ligne)</w:t></w:r>'))
+    for gauche, droite in (("Introduction", "1"), ("Le lobe frontal", "12")):
+        ligne = document.add_paragraph(f"{gauche}\t{droite}")
+        ligne.paragraph_format.tab_stops.add_tab_stop(
+            docx.shared.Cm(16), docx.enum.text.WD_TAB_ALIGNMENT.RIGHT,
+            docx.enum.text.WD_TAB_LEADER.DOTS)
+    document.add_paragraph("Nom\tPrénom\tNote")
+    zone = document.add_paragraph("Avant la zone.")
+    zone._p.append(parse_xml(
+        f'<w:r {_W} xmlns:v="urn:schemas-microsoft-com:vml"><w:pict><v:rect '
+        'style="width:200pt;height:30pt"><v:textbox><w:txbxContent><w:p><w:r>'
+        "<w:t>Texte dans une zone</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect>"
+        "</w:pict></w:r>"))
+    section = document.add_section(WD_SECTION.NEW_PAGE)
+    section.orientation = WD_ORIENT.LANDSCAPE
+    section.page_width, section.page_height = section.page_height, section.page_width
+    from docx.oxml.ns import qn
+
+    colonnes = section._sectPr.find(qn("w:cols"))
+    if colonnes is None:
+        colonnes = parse_xml(f"<w:cols {_W}/>")
+        section._sectPr.append(colonnes)
+    colonnes.set(qn("w:num"), "2")
+    colonnes.set(qn("w:space"), "720")
+    for numero in range(1, 13):
+        document.add_paragraph(f"Paragraphe {numero} de la partie en paysage, assez long "
+                               "pour remplir plusieurs lignes dans une colonne étroite.")
+    document.save(chemin)
+    return chemin

@@ -2,8 +2,9 @@
 
 Chaque format est lu vers ce modèle, puis écrit à partir de lui. C'est ce qui permet de
 convertir les documents sans Word ni LibreOffice. La mise en page est simplifiée, mais les
-polices, tailles, couleurs, alignements, symboles de puces, espacements, sauts de page,
-en-têtes et pieds de page, tableaux et tailles d'images du document sont gardés.
+polices, tailles, couleurs, alignements, symboles de puces, espacements, tabulations, sauts
+de page, sections (pages en paysage, colonnes), en-têtes et pieds de page, notes de bas de page,
+liens, zones de texte, tableaux et tailles d'images du document sont gardés.
 """
 
 from dataclasses import dataclass, field
@@ -20,9 +21,12 @@ class Morceau:
     police: str | None = None  # « Aptos » ; None : la police par défaut de l'écrivain
     taille: float | None = None  # en points
     couleur: str | None = None  # « 1F4EE0 » ; None : noir
+    position: str | None = None  # « exposant » (m², renvoi de note) ou « indice » (H₂O)
+    lien: str | None = None  # l'adresse d'un lien : https://…, mailto:…
 
     def apparence(self) -> tuple:
-        return (self.gras, self.italique, self.souligne, self.police, self.taille, self.couleur)
+        return (self.gras, self.italique, self.souligne, self.police, self.taille, self.couleur,
+                self.position, self.lien)
 
     def copie(self, texte: str) -> "Morceau":
         return Morceau(texte, *self.apparence())
@@ -51,6 +55,10 @@ class Espacement:
     vides: list[tuple[float, float, float | None, float, str | None]] = field(
         default_factory=list)
     tabulation: float = 36.0  # taquets par défaut : après une puce, le texte va au suivant
+    # Les taquets posés : (position en points depuis la marge, « gauche », « centre », « droite »
+    # ou « decimal », caractère de suite : « . », « - », « _ » ou « »).
+    taquets: list[tuple[float, str, str]] = field(default_factory=list)
+    cumul: bool = False  # LibreOffice additionne l'espace après et l'espace avant ; Word non
 
 
 # Dans un en-tête ou un pied de page : le numéro de la page, et le nombre de pages.
@@ -75,6 +83,16 @@ class Page:
     premiere_differente: bool = False  # « première page différente »
     entete_premiere: list = field(default_factory=list)
     pied_premiere: list = field(default_factory=list)
+    colonnes: int = 1  # le texte sur plusieurs colonnes
+    entre_colonnes: float = 12.5  # l'espace entre deux colonnes, en millimètres
+
+
+@dataclass
+class Note:
+    """Une note de bas de page : son numéro, tel qu'affiché, et ses paragraphes."""
+
+    numero: str
+    paragraphes: list[Ligne]
 
 
 @dataclass
@@ -83,6 +101,7 @@ class Titre:
     morceaux: Ligne
     alignement: str | None = None
     espacement: Espacement | None = None
+    notes: list[Note] = field(default_factory=list)  # les notes appelées dans ce bloc
 
 
 @dataclass
@@ -90,6 +109,7 @@ class Paragraphe:
     morceaux: Ligne
     alignement: str | None = None
     espacement: Espacement | None = None
+    notes: list[Note] = field(default_factory=list)
 
 
 @dataclass
@@ -102,6 +122,7 @@ class Puce:
     symbole: str | None = None  # affiché devant : « o », « - », « a) »… Sinon « • » ou « 1. »
     alignement: str | None = None
     espacement: Espacement | None = None
+    notes: list[Note] = field(default_factory=list)
 
 
 @dataclass
@@ -136,7 +157,10 @@ class Image:
 
 @dataclass
 class SautDePage:
-    """La suite commence sur une nouvelle page."""
+    """La suite commence sur une nouvelle page ; avec page, une nouvelle section commence,
+    avec son propre format (paysage…), ses marges, ses colonnes, son en-tête et son pied."""
+
+    page: "Page | None" = None
 
 
 @dataclass
@@ -144,7 +168,15 @@ class Code:
     texte: str
 
 
-Bloc = Titre | Paragraphe | Puce | Tableau | Image | Code | SautDePage
+@dataclass
+class Colonnes:
+    """À partir d'ici, le texte est sur ce nombre de colonnes (1 : retour à la normale)."""
+
+    nombre: int = 1
+    entre: float = 12.5  # l'espace entre deux colonnes, en millimètres
+
+
+Bloc = Titre | Paragraphe | Puce | Tableau | Image | Code | SautDePage | Colonnes
 
 
 def texte_de(morceaux: Ligne) -> str:

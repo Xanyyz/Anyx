@@ -1,0 +1,26 @@
+# À chaque envoi sur GitHub : vérification du code et tests, sur un Windows tout neuf.
+# Sans Word ni LibreOffice : les tests qui en ont besoin sont sautés, les autres passent.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: FFmpeg, pour les tests des vidéos et des sons
+        run: choco install ffmpeg --no-progress -y
+      - name: Bibliothèques
+        run: pip install -r requirements.txt
+      - name: Vérification du code
+        run: ruff check .
+      - name: Tests
+        run: pytest -q

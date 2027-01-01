@@ -3,6 +3,7 @@ et format de page sont gardés."""
 
 import re
 import zipfile
+from pathlib import Path
 
 import pypdfium2 as pdfium
 import pytest
@@ -11,6 +12,7 @@ from anyx.moteur import doc_docx, doc_ecriture, doc_lecture, documents, polices
 from anyx.moteur.doc_modele import (
     CHAMP_PAGE,
     CHAMP_PAGES,
+    Colonnes,
     Espacement,
     Image,
     Morceau,
@@ -21,7 +23,7 @@ from anyx.moteur.doc_modele import (
     Titre,
     texte_de,
 )
-from tests.exemples_docx import creer_docx_cours, creer_docx_mise_en_page
+from tests.exemples_docx import creer_docx_complet, creer_docx_cours, creer_docx_mise_en_page
 from tests.test_cas_limites import lancer
 
 
@@ -321,3 +323,151 @@ def test_police_rangee_dans_une_collection():
     assert cambria[""].suffix.lower() == ".ttc"
     assert polices.hauteur_de_ligne(cambria[""]) == pytest.approx(1.172, abs=0.01)
     assert polices.fichiers_famille("Cambria Math")[""].numero == 1
+
+
+# --- Notes, liens, exposants, tabulations, zones de texte, paysage et colonnes ---------------
+
+FICHIERS = Path(__file__).parent / "fichiers"  # des ODT faits par LibreOffice
+
+
+@pytest.fixture
+def complet(tmp_path):
+    return creer_docx_complet(tmp_path / "complet.docx")
+
+
+def _paragraphe(blocs, debut: str):
+    return next(b for b in blocs if isinstance(b, Paragraphe) and texte_de(b.morceaux)
+                .startswith(debut))
+
+
+def test_docx_complet_lu(complet):
+    blocs, page = doc_lecture.lire_docx_avec_page(complet)
+    broca = _paragraphe(blocs, "L'aire de Broca")
+    assert [n.numero for n in broca.notes] == ["1"]
+    assert texte_de(broca.notes[0].paragraphes[0]) == "1 Broca, 1861."
+    positions = [(m.texte, m.position) for m in broca.morceaux if m.position]
+    assert positions == [("1", "exposant"), ("2", "exposant"), ("2", "indice"), ("i", "exposant")]
+    site = _paragraphe(blocs, "Site")
+    assert [m.lien for m in site.morceaux if m.lien] == ["https://www.example.org/cours"]
+    sommaire = _paragraphe(blocs, "Introduction")
+    assert [(round(p), g, s) for p, g, s in sommaire.espacement.taquets] == [(454, "droite", ".")]
+    cadre = next(b for b in blocs if isinstance(b, Tableau))
+    assert texte_de(cadre.lignes[0][0]) == "Texte dans une zone" and cadre.bordures
+    assert round(cadre.largeurs[0]) == 71
+    saut = next(b for b in blocs if isinstance(b, SautDePage))
+    assert (round(saut.page.largeur), round(saut.page.hauteur), saut.page.colonnes) == (279, 216, 2)
+    assert (round(page.largeur), page.colonnes) == (216, 1)
+    fin = _paragraphe(blocs, "i")
+    assert texte_de(fin.morceaux) == "i Voir le manuel."  # la note de fin, à la fin
+
+
+def _reperes(chemin, reperes):
+    resultat = {}
+    with pdfium.PdfDocument(chemin) as pdf:
+        formats = [(round(p.get_width() * 25.4 / 72), round(p.get_height() * 25.4 / 72))
+                   for p in pdf]
+        for numero, feuille in enumerate(pdf, 1):
+            texte = feuille.get_textpage()
+            tout = texte.get_text_range()
+            for repere in reperes:
+                if repere in tout and repere not in resultat:
+                    g, _b, _d, h = texte.get_charbox(tout.index(repere))
+                    resultat[repere] = (numero, g * 25.4 / 72,
+                                        (feuille.get_height() - h) * 25.4 / 72)
+    return resultat, formats
+
+
+def test_pdf_complet_comme_word(complet, tmp_path):
+    blocs, page = doc_lecture.lire_docx_avec_page(complet)
+    sortie = tmp_path / "complet.pdf"
+    doc_ecriture.ecrire_pdf(blocs, sortie, "x", page)
+    contenu = sortie.read_bytes()
+    assert b"/URI" in contenu and b"example.org/cours" in contenu  # le lien est cliquable
+    # Mesures relevées sur le PDF que Word fait du même document : (page, x, y) en mm.
+    attendus = {"Broca, 1861": (1, 34.0, 250.9), "12": (1, 187.8, 52.8),
+                "Note": (1, 70.1, 61.6), "Paragraphe 7": (2, 32.0, 110.5),
+                "Voir le": (2, 147.6, 31.1)}
+    positions, formats = _reperes(sortie, attendus)
+    assert formats == [(216, 279), (279, 216)]  # la deuxième section est en paysage
+    if polices.fichiers_famille("Cambria"):
+        for repere, (numero, x, y) in attendus.items():
+            assert positions[repere][0] == numero, repere
+            assert positions[repere][1] == pytest.approx(x, abs=1), repere
+            assert positions[repere][2] == pytest.approx(y, abs=3), repere
+
+
+def test_autres_formats_gardent_notes_liens_exposants(complet, tmp_path):
+    blocs = doc_lecture.lire_docx(complet)
+    doc_ecriture.ecrire_html(blocs, tmp_path / "c.html", "c")
+    doc_ecriture.ecrire_txt(blocs, tmp_path / "c.txt")
+    doc_ecriture.ecrire_docx(blocs, tmp_path / "c.docx")
+    doc_ecriture.ecrire_odt(blocs, tmp_path / "c.odt")
+    page = (tmp_path / "c.html").read_text(encoding="utf-8")
+    assert re.search(r"<sup>(<span[^>]*>)?2", page) and re.search(r"<sub>(<span[^>]*>)?2", page)
+    assert '<a href="https://www.example.org/cours">' in page and "Broca, 1861." in page
+    texte = (tmp_path / "c.txt").read_text(encoding="utf-8")
+    assert "4 cm²" in texte and "O₂" in texte and "¹ Broca, 1861." in texte
+    with zipfile.ZipFile(tmp_path / "c.docx") as archive:
+        xml = archive.read("word/document.xml")
+    assert b"<w:hyperlink" in xml and b'w:vertAlign w:val="superscript"' in xml
+    with zipfile.ZipFile(tmp_path / "c.odt") as archive:
+        xml = archive.read("content.xml")
+    assert b"<text:a" in xml and b"super 58%" in xml
+
+
+def test_lien_dangereux_ignore(tmp_path):
+    import docx as python_docx
+    from docx.opc.constants import RELATIONSHIP_TYPE
+    from docx.oxml import parse_xml
+
+    document = python_docx.Document()
+    paragraphe = document.add_paragraph()
+    relation = document.part.relate_to("javascript:alert(1)", RELATIONSHIP_TYPE.HYPERLINK,
+                                       is_external=True)
+    paragraphe._p.append(parse_xml(
+        '<w:hyperlink xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        f'r:id="{relation}"><w:r><w:t>clic</w:t></w:r></w:hyperlink>'))
+    document.save(tmp_path / "lien.docx")
+    blocs = doc_lecture.lire_docx(tmp_path / "lien.docx")
+    assert blocs[0].morceaux[0].lien is None
+
+
+def test_odt_de_libreoffice_lu(tmp_path):
+    blocs, page = doc_lecture.lire_odt_avec_page(FICHIERS / "mise-en-page.odt")
+    assert sum(isinstance(b, SautDePage) for b in blocs) == 2
+    assert texte_de(page.entete[0].morceaux) == "Cours de neurologie"
+    assert texte_de(page.pied[0].morceaux) == f"Page {CHAMP_PAGE} sur {CHAMP_PAGES}"
+    assert page.premiere_differente and texte_de(page.pied_premiere[0].morceaux) == "Couverture"
+    tableau = next(b for b in blocs if isinstance(b, Tableau))
+    assert [round(x) for x in tableau.largeurs] == [30, 50, 40]
+    assert tableau.bordures and tableau.fonds == {(0, 0): "D9E2F3"}
+    assert tableau.portees == {(2, 1): 2}
+    image = next(b for b in blocs if isinstance(b, Image))
+    assert (round(image.largeur_mm), round(image.hauteur_mm)) == (50, 25)
+
+    blocs, page = doc_lecture.lire_odt_avec_page(FICHIERS / "complet.odt")
+    broca = _paragraphe(blocs, "L'aire de Broca")
+    assert texte_de(broca.notes[0].paragraphes[0]) == "1 Broca, 1861."
+    assert ("2", "indice") in [(m.texte, m.position) for m in broca.morceaux]
+    site = _paragraphe(blocs, "Site")
+    assert "https://www.example.org/cours" in [m.lien for m in site.morceaux]
+    saut = next(b for b in blocs if isinstance(b, SautDePage) and b.page)
+    assert round(saut.page.largeur) == 279
+    assert any(isinstance(b, Colonnes) and b.nombre == 2 for b in blocs)
+
+
+def test_pdf_d_un_odt_comme_libreoffice(tmp_path):
+    blocs, page = doc_lecture.lire_odt_avec_page(FICHIERS / "mise-en-page.odt")
+    sortie = tmp_path / "odt.pdf"
+    doc_ecriture.ecrire_pdf(blocs, sortie, "x", page)
+    # Mesures relevées sur le PDF que LibreOffice fait du même ODT.
+    attendus = {"Cours de": (2, 151.2, 13.8), "Page 2": (2, 98.2, 263.2),
+                "Première": (1, 32.1, 35.5), "Lobe": (2, 32.0, 33.6), "Après": (3, 31.8, 64.4)}
+    positions, formats = _reperes(sortie, attendus)
+    assert len(formats) == 3
+    if polices.fichiers_famille("Cambria") and polices.fichiers_famille("Calibri"):
+        for repere, (numero, x, y) in attendus.items():
+            assert positions[repere][0] == numero, repere
+            assert positions[repere][1] == pytest.approx(x, abs=0.8), repere
+            assert positions[repere][2] == pytest.approx(y, abs=0.8), repere

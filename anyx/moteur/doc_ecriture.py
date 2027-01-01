@@ -5,6 +5,7 @@ import html
 import io
 import json
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -13,10 +14,12 @@ from .doc_modele import (
     CHAMP_PAGES,
     Bloc,
     Code,
+    Colonnes,
     Espacement,
     Image,
     Ligne,
     Morceau,
+    Note,
     Page,
     Paragraphe,
     Puce,
@@ -45,6 +48,37 @@ def _taille_image_cm(image: Image) -> tuple[float, float]:
     return largeur, hauteur
 
 
+def _notes_a_la_fin(blocs: list[Bloc]) -> list[Bloc]:
+    """Hors PDF, les notes de bas de page sont rangées à la fin du document."""
+    notes = [note for bloc in blocs for note in getattr(bloc, "notes", [])]
+    if not notes:
+        return blocs
+    fin: list[Bloc] = [Paragraphe([Morceau("Notes", gras=True)])]
+    for note in notes:
+        for index, ligne in enumerate(note.paragraphes or [[]]):
+            if index == 0 and not (ligne and ligne[0].texte.startswith(note.numero)):
+                ligne = [Morceau(note.numero, position="exposant"), Morceau(" "), *ligne]
+            fin.append(Paragraphe(ligne))
+    return [*blocs, *fin]
+
+
+_EXPOSANTS = str.maketrans("0123456789ivx+-()", "⁰¹²³⁴⁵⁶⁷⁸⁹ⁱᵛˣ⁺⁻⁽⁾")
+_INDICES = str.maketrans("0123456789+-()", "₀₁₂₃₄₅₆₇₈₉₊₋₍₎")
+
+
+def _texte_brut(morceaux: Ligne) -> str:
+    """Le texte, avec les exposants et les indices en caractères Unicode (m², H₂O)."""
+    parties = []
+    for m in morceaux:
+        if m.position == "exposant":
+            parties.append(m.texte.translate(_EXPOSANTS))
+        elif m.position == "indice":
+            parties.append(m.texte.translate(_INDICES))
+        else:
+            parties.append(m.texte)
+    return "".join(parties)
+
+
 def _puce_texte(puce: Puce) -> str:
     if puce.symbole is not None:
         return puce.symbole
@@ -55,20 +89,21 @@ def _puce_texte(puce: Puce) -> str:
 
 
 def ecrire_txt(blocs: list[Bloc], chemin: Path) -> None:
+    blocs = _notes_a_la_fin(blocs)
     parties: list[str] = []
     for bloc in blocs:
         if isinstance(bloc, Titre | Paragraphe):
-            parties.append(texte_de(bloc.morceaux))
+            parties.append(_texte_brut(bloc.morceaux))
         elif isinstance(bloc, Puce):
-            parties.append("  " * bloc.niveau + f"{_puce_texte(bloc)} {texte_de(bloc.morceaux)}")
+            parties.append("  " * bloc.niveau + f"{_puce_texte(bloc)} {_texte_brut(bloc.morceaux)}")
         elif isinstance(bloc, Tableau):
-            parties.append("\n".join("\t".join(texte_de(c).replace("\n", " ") for c in ligne)
+            parties.append("\n".join("\t".join(_texte_brut(c).replace("\n", " ") for c in ligne)
                                      for ligne in bloc.lignes))
         elif isinstance(bloc, Code):
             parties.append(bloc.texte)
     # Les éléments d'une même liste restent collés ; le reste est séparé par une ligne vide.
     texte, precedent = "", None
-    ecrits = (b for b in blocs if not isinstance(b, Image | SautDePage))
+    ecrits = (b for b in blocs if not isinstance(b, Image | SautDePage | Colonnes))
     for bloc, partie in zip(ecrits, parties, strict=True):
         if texte:
             texte += "\n" if isinstance(bloc, Puce) and isinstance(precedent, Puce) else "\n\n"
@@ -117,11 +152,17 @@ def _html_morceaux(morceaux: Ligne) -> str:
             texte = f"<em>{texte}</em>"
         if m.gras:
             texte = f"<strong>{texte}</strong>"
+        if m.position in ("exposant", "indice"):
+            balise = "sup" if m.position == "exposant" else "sub"
+            texte = f"<{balise}>{texte}</{balise}>"
+        if m.lien:
+            texte = f'<a href="{html.escape(m.lien, quote=True)}">{texte}</a>'
         resultat.append(texte)
     return "".join(resultat)
 
 
 def ecrire_html(blocs: list[Bloc], chemin: Path, titre: str) -> None:
+    blocs = _notes_a_la_fin(blocs)
     corps: list[str] = []
     listes: list[str] = []  # balises de liste ouvertes
 
@@ -186,7 +227,7 @@ def ecrire_docx(blocs: list[Bloc], chemin: Path) -> None:
     from docx.shared import Cm, Pt
 
     document = docx.Document()
-    for bloc in blocs:
+    for bloc in _notes_a_la_fin(blocs):
         if isinstance(bloc, Titre):
             paragraphe = document.add_heading(level=min(bloc.niveau, 9))
             _runs_docx(paragraphe, bloc.morceaux, bloc.alignement)
@@ -238,8 +279,27 @@ def _runs_docx(paragraphe, morceaux: Ligne, alignement: str | None = None) -> No
                 run.font.size = Pt(m.taille)
             if m.couleur:
                 run.font.color.rgb = RGBColor.from_string(m.couleur)
+            if m.position == "exposant":
+                run.font.superscript = True
+            elif m.position == "indice":
+                run.font.subscript = True
+            if m.lien:
+                _lien_docx(paragraphe, run, m.lien)
             if index < len(morceaux_ligne) - 1:
                 run.add_break()
+
+
+def _lien_docx(paragraphe, run, adresse: str) -> None:
+    """Met le texte dans un lien cliquable : python-docx ne sait pas le faire seul."""
+    from docx.opc.constants import RELATIONSHIP_TYPE
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    relation = paragraphe.part.relate_to(adresse, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
+    lien = OxmlElement("w:hyperlink")
+    lien.set(qn("r:id"), relation)
+    run._r.addprevious(lien)
+    lien.append(run._r)
 
 
 # --- ODT, avec odfpy ---------------------------------------------------------------
@@ -261,7 +321,7 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
     polices: set[str] = set()
 
     def style_texte(m: Morceau) -> str | None:
-        cle = m.apparence()
+        cle = m.apparence()[:-1]  # sans le lien : il n'est pas une mise en forme
         if not any(cle):
             return None
         if cle not in styles_texte:
@@ -284,6 +344,8 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
                 proprietes["fontsize"] = f"{m.taille:g}pt"
             if m.couleur:
                 proprietes["color"] = f"#{m.couleur}"
+            if m.position in ("exposant", "indice"):
+                proprietes["textposition"] = "super 58%" if m.position == "exposant" else "sub 58%"
             style = Style(name=nom, family="text")
             style.addElement(TextProperties(**proprietes))
             document.automaticstyles.addElement(style)
@@ -310,16 +372,20 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
     def remplir(element, morceaux: Ligne) -> None:
         for m in morceaux:
             nom = style_texte(m)
+            cible = element
+            if m.lien:
+                cible = text.A(href=m.lien, type="simple")
+                element.addElement(cible)
             for index, partie in enumerate(m.texte.split("\n")):
                 if index:
-                    element.addElement(text.LineBreak())
+                    cible.addElement(text.LineBreak())
                 if partie:
                     if nom:
                         span = text.Span(stylename=nom)
                         span.addText(partie)
-                        element.addElement(span)
+                        cible.addElement(span)
                     else:
-                        element.addText(partie)
+                        cible.addText(partie)
 
     titres = {}
     for niveau in range(1, 7):
@@ -346,7 +412,7 @@ def ecrire_odt(blocs: list[Bloc], chemin: Path) -> None:
     bordure.addElement(TableCellProperties(border="0.5pt solid #999999", padding="0.1cm"))
     document.automaticstyles.addElement(bordure)
 
-    for numero_image, bloc in enumerate(blocs, 1):
+    for numero_image, bloc in enumerate(_notes_a_la_fin(blocs), 1):
         if isinstance(bloc, Titre):
             element = text.H(outlinelevel=bloc.niveau,
                              stylename=aligne(titres[min(bloc.niveau, 6)], bloc.alignement))
@@ -477,43 +543,198 @@ def ecrire_pdf(blocs: list[Bloc], chemin: Path, titre: str, page: Page | None = 
 
     page = page or Page()
     pdf = FPDF(format=(page.largeur, page.hauteur), unit="mm")
-    pdf.set_margins(page.gauche, page.haut, page.droite)
-    pdf.set_auto_page_break(True, margin=page.bas)
     pdf.set_title(titre)
     pdf.set_creator("Anyx")
-    zones = [page.entete, page.pied, page.entete_premiere, page.pied_premiere]
-    polices = _PolicesPdf(pdf, blocs + [b for zone in zones for b in zone])
+    sections = [page] + [b.page for b in blocs if isinstance(b, SautDePage) and b.page]
+    zones = [b for s in sections
+             for zone in (s.entete, s.pied, s.entete_premiere, s.pied_premiere) for b in zone]
+    notes = [Paragraphe(ligne) for b in blocs for note in getattr(b, "notes", [])
+             for ligne in note.paragraphes]
+    polices = _PolicesPdf(pdf, blocs + zones + notes)
     pdf.c_margin = 0  # le texte commence pile à la marge, comme dans Word
-    pdf.add_page()
-    precedent, apres_saut = None, False
-    for bloc in blocs:
-        if isinstance(bloc, SautDePage):
-            pdf.add_page()
-            precedent, apres_saut = None, True
-            continue
-        espace = _espace_avant(bloc, precedent, polices)
-        if precedent is None:
-            # Comme Word : en haut de la première page, l'espace avant du paragraphe est
-            # gardé ; après un saut de page, il ne l'est pas.
-            pdf.set_y(pdf.t_margin + (0 if apres_saut else espace))
-            espace = 0
-        _ecrire_bloc(pdf, polices, bloc, espace)
-        precedent = bloc
-    if any(zones):
-        _ecrire_entetes(pdf, polices, page)
+    ecrivain = _EcrivainPdf(pdf, polices, page)
+    ecrivain.ecrire(blocs)
+    ecrivain.finir()
     pdf.output(str(chemin))
 
 
-def _ecrire_bloc(pdf, polices: "_PolicesPdf", bloc: Bloc, espace: float) -> None:
-    if isinstance(bloc, Titre):
-        _ecrire_texte(pdf, polices, bloc.morceaux, _TAILLES_TITRE[min(bloc.niveau, 6)],
-                      bloc.alignement, espace, titre=True, espacement=bloc.espacement)
-    elif isinstance(bloc, Paragraphe):
-        _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
-                      espacement=bloc.espacement)
+TRAIT_DES_NOTES = 50.8  # Word : un trait de 5 cm au-dessus des notes de bas de page
+TAILLE_NOTES = 10
+
+
+class _EcrivainPdf:
+    """Écrit les blocs page après page : sections, colonnes, notes de bas de page ; puis, une
+    fois le nombre de pages connu, les en-têtes, les pieds de page et les notes."""
+
+    def __init__(self, pdf, polices: "_PolicesPdf", page: Page):
+        self.pdf, self.polices = pdf, polices
+        self.debuts: list[tuple[int, Page]] = []  # (première page de la section, section)
+        self.notes: dict[int, list[Note]] = {}
+        self.reserves: dict[int, float] = {}  # la place gardée en bas de page pour les notes
+        self.flux = None  # le texte sur plusieurs colonnes, en cours
+        self._section(page)
+
+    def _section(self, page: Page) -> None:
+        self._fermer_flux()
+        self.page = page
+        self.colonnes = Colonnes(page.colonnes, page.entre_colonnes)
+        pdf = self.pdf
+        pdf.set_margins(page.gauche, page.haut, page.droite)
+        pdf.set_auto_page_break(True, margin=page.bas)
+        paysage = page.largeur > page.hauteur
+        pdf.add_page(orientation="L" if paysage else "P",
+                     format=(min(page.largeur, page.hauteur), max(page.largeur, page.hauteur)))
+        self.debuts.append((pdf.page, page))
+
+    def ecrire(self, blocs: list[Bloc]) -> None:
+        precedent, apres_saut = None, False
+        for bloc in blocs:
+            if isinstance(bloc, Colonnes):  # une partie du texte sur plusieurs colonnes
+                self._fermer_flux()
+                self.colonnes = bloc if bloc.nombre > 1 else Colonnes(
+                    self.page.colonnes, self.page.entre_colonnes)
+                continue
+            if isinstance(bloc, SautDePage):
+                if bloc.page is not None:
+                    self._section(bloc.page)
+                else:
+                    self._fermer_flux()
+                    self.pdf.add_page()
+                precedent, apres_saut = None, True
+                continue
+            espace = _espace_avant(bloc, precedent, self.polices)
+            if precedent is None and self.flux is None:
+                # Comme Word : en haut de la première page, l'espace avant du paragraphe est
+                # gardé ; après un saut de page, il ne l'est pas.
+                self.pdf.set_y(self.pdf.t_margin + (0 if apres_saut else espace))
+                espace = 0
+            self._bloc(bloc, espace)
+            precedent = bloc
+        self._fermer_flux()
+
+    def _bloc(self, bloc: Bloc, espace: float) -> None:
+        notes = getattr(bloc, "notes", None) or []
+        if notes:
+            self._reserver(notes)
+        depart = self.pdf.page
+        if (self.colonnes.nombre > 1 and isinstance(bloc, Titre | Paragraphe | Puce)
+                and "\t" not in texte_de(bloc.morceaux)):
+            _ecrire_bloc(self.pdf, self.polices, bloc, espace, self._ouvrir_flux())
+        else:
+            self._fermer_flux()
+            _ecrire_bloc(self.pdf, self.polices, bloc, espace)
+        if notes:
+            self.notes.setdefault(depart, []).extend(notes)
+        self.pdf.set_auto_page_break(True, self.page.bas + self.reserves.get(self.pdf.page, 0))
+
+    # Plusieurs colonnes : les paragraphes se suivent dans un même flux, qui passe d'une
+    # colonne à l'autre ; un tableau ou une image le coupe.
+    def _ouvrir_flux(self):
+        if self.flux is None:
+            gestion = self.pdf.text_columns(ncols=self.colonnes.nombre,
+                                            gutter=self.colonnes.entre, line_height=INTERLIGNE)
+            self.flux = (gestion, gestion.__enter__())
+        return self.flux[1]
+
+    def _fermer_flux(self) -> None:
+        if self.flux is not None:
+            gestion, self.flux = self.flux[0], None
+            gestion.__exit__(None, None, None)
+            self.pdf.set_text_color(0)
+
+    # Notes de bas de page : leur place est gardée en bas de la page où elles sont appelées.
+    def _reserver(self, notes: list[Note]) -> None:
+        pdf = self.pdf
+        for _essai in range(2):
+            deja = self.reserves.get(pdf.page, 0)
+            total = deja + self._hauteur_notes(notes) + (0 if deja else self._separateur())
+            if pdf.get_y() + 6 <= pdf.h - self.page.bas - total or _essai:
+                break
+            self._fermer_flux()
+            pdf.add_page()  # plus la place pour le paragraphe et ses notes : page suivante
+        self.reserves[pdf.page] = total
+        pdf.set_auto_page_break(True, self.page.bas + total)
+
+    def _separateur(self) -> float:
+        return TAILLE_TEXTE * self.polices.hauteur(None) * MM_PAR_POINT
+
+    def _hauteur_notes(self, notes: list[Note]) -> float:
+        pdf, hauteur = self.pdf, 0.0
+        for note in notes:
+            for ligne in note.paragraphes or [[Morceau(note.numero)]]:
+                largeur = 0.0
+                for m in ligne:
+                    pdf.set_font(self.polices.famille(m.police), "B" if m.gras else "",
+                                 m.taille or TAILLE_NOTES)
+                    largeur += pdf.get_string_width(m.texte)
+                premier = ligne[0] if ligne else Morceau("")
+                taille = max((m.taille or TAILLE_NOTES for m in ligne), default=TAILLE_NOTES)
+                lignes = max(1, math.ceil(largeur / max(1.0, pdf.epw * 0.97)))
+                hauteur += lignes * taille * self.polices.hauteur(premier.police) * MM_PAR_POINT
+        return hauteur
+
+    def finir(self) -> None:
+        """En-têtes, pieds de page et notes, sur chaque page."""
+        pdf = self.pdf
+        total = pdf.pages_count
+        pdf.set_auto_page_break(False)
+        for numero in range(1, total + 1):
+            debut, page = next((d, s) for d, s in reversed(self.debuts) if d <= numero)
+            pdf.page = numero
+            # Revenir sur une page ne remet pas sa taille : une page en paysage reste large.
+            pdf.w, pdf.h = page.largeur, page.hauteur
+            pdf.w_pt, pdf.h_pt = page.largeur * pdf.k, page.hauteur * pdf.k
+            pdf.set_margins(page.gauche, min(page.entete_marge, page.haut), page.droite)
+            if self.notes.get(numero):
+                self._ecrire_notes(page, numero)
+            premiere = numero == debut and page.premiere_differente
+            for blocs, en_haut in ((page.entete_premiere if premiere else page.entete, True),
+                                   (page.pied_premiere if premiere else page.pied, False)):
+                if not blocs:
+                    continue
+                blocs = [_avec_numeros(b, numero, total) for b in blocs]
+                if en_haut:
+                    pdf.set_y(page.entete_marge)
+                else:
+                    pdf.set_y(max(page.hauteur / 2, page.hauteur - page.pied_marge
+                                  - _hauteur_zone(blocs, self.polices)))
+                precedent = None
+                for bloc in blocs:
+                    espace = (_espace_avant(bloc, precedent, self.polices)
+                              if precedent is not None else 0)
+                    _ecrire_bloc(pdf, self.polices, bloc, espace)
+                    precedent = bloc
+
+    def _ecrire_notes(self, page: Page, numero: int) -> None:
+        pdf = self.pdf
+        haut = page.hauteur - page.bas - self.reserves.get(numero, 0)
+        separateur = self._separateur()
+        pdf.set_draw_color(0)
+        pdf.set_line_width(0.5 * MM_PAR_POINT)
+        milieu = haut + separateur / 2
+        pdf.line(page.gauche, milieu, page.gauche + min(TRAIT_DES_NOTES, pdf.epw), milieu)
+        pdf.set_y(haut + separateur)
+        for note in self.notes[numero]:
+            for index, ligne in enumerate(note.paragraphes or [[]]):
+                if index == 0 and not (ligne and ligne[0].texte.startswith(note.numero)):
+                    ligne = [Morceau(note.numero, position="exposant"), Morceau(" "), *ligne]
+                _ecrire_texte(pdf, self.polices, ligne, TAILLE_NOTES, None, 0,
+                              espacement=Espacement(interligne=1.0))
+
+
+def _ecrire_bloc(pdf, polices: "_PolicesPdf", bloc: Bloc, espace: float,
+                 colonnes=None) -> None:
+    if isinstance(bloc, Titre | Paragraphe):
+        titre = isinstance(bloc, Titre)
+        taille = _TAILLES_TITRE[min(bloc.niveau, 6)] if titre else TAILLE_TEXTE
+        if "\t" in texte_de(bloc.morceaux) and bloc.espacement is not None and _ecrire_tabule(
+                pdf, polices, bloc.morceaux, taille, bloc.espacement, espace, titre):
+            return
+        _ecrire_texte(pdf, polices, bloc.morceaux, taille, bloc.alignement, espace, titre=titre,
+                      espacement=bloc.espacement, colonnes=colonnes)
     elif isinstance(bloc, Puce):
         _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
-                      puce=bloc)
+                      puce=bloc, colonnes=colonnes)
     elif isinstance(bloc, Tableau):
         pdf.ln(espace)
         _ecrire_tableau(pdf, polices, bloc)
@@ -525,6 +746,105 @@ def _ecrire_bloc(pdf, polices: "_PolicesPdf", bloc: Bloc, espace: float) -> None
         pdf.set_font("Code", "", 9.5)
         pdf.set_text_color(0)
         pdf.multi_cell(0, 4.8, bloc.texte, new_x="LMARGIN", new_y="NEXT")
+
+
+def _style_pdf(m: Morceau, titre: bool = False) -> str:
+    # Un titre sans taille précisée vient d'un HTML ou d'un ODT simple : en gras.
+    gras = m.gras or (titre and m.taille is None)
+    return ("B" if gras else "") + ("I" if m.italique else "") + ("U" if m.souligne else "")
+
+
+_POSITIONS_PDF = {"exposant": "SUP", "indice": "SUB"}
+
+
+def _ecrire_tabule(pdf, polices: "_PolicesPdf", morceaux: Ligne, taille: float,
+                   reglages: Espacement, espace: float, titre: bool) -> bool:
+    """Une ligne avec des tabulations, placée taquet par taquet comme dans Word. Faux si elle
+    ne tient pas sur une ligne : elle est alors écrite comme un paragraphe ordinaire."""
+    if "\n" in texte_de(morceaux):
+        return False
+    groupes: list[Ligne] = [[]]
+    for m in morceaux:
+        for index, partie in enumerate(m.texte.split("\t")):
+            if index:
+                groupes.append([])
+            if partie:
+                groupes[-1].append(m.copie(partie))
+
+    def choisir(m: Morceau) -> None:
+        pdf.set_font(polices.famille(m.police), _style_pdf(m, titre), m.taille or taille)
+        pdf.char_vpos = _POSITIONS_PDF.get(m.position or "", "LINE")
+
+    def largeur(ligne: Ligne) -> float:
+        total = 0.0
+        for m in ligne:
+            choisir(m)
+            total += pdf.get_string_width(m.texte)
+        return total
+
+    premier = morceaux[0] if morceaux else Morceau("")
+    taille_base = max((m.taille or taille for m in morceaux), default=taille)
+    points = reglages.interligne_pt or (
+        taille_base * reglages.interligne * polices.hauteur(premier.police))
+    hauteur = points * MM_PAR_POINT
+    marge = pdf.l_margin
+    x = marge + max(0.0, reglages.gauche + reglages.premiere_ligne) * MM_PAR_POINT
+    placements: list[tuple[float, Ligne, tuple[float, str] | None]] = []
+    for index, groupe in enumerate(groupes):
+        mesure = largeur(groupe)
+        debut, suite = x, None
+        if index:
+            taquet = next((t for t in reglages.taquets
+                           if marge + t[0] * MM_PAR_POINT > x + 0.05), None)
+            if taquet is not None:
+                position, genre, caractere = marge + taquet[0] * MM_PAR_POINT, taquet[1], taquet[2]
+            else:  # les taquets par défaut, tous les 1,25 cm
+                pas = (reglages.tabulation or 36.0) * MM_PAR_POINT
+                position = marge + (math.floor((x - marge) / pas + 1e-6) + 1) * pas
+                genre, caractere = "gauche", ""
+            if genre == "droite":
+                debut = position - mesure
+            elif genre == "centre":
+                debut = position - mesure / 2
+            elif genre == "decimal":
+                texte = texte_de(groupe)
+                coupure = min((texte.find(s) for s in ",." if s in texte), default=len(texte))
+                avant = [groupe[0].copie(texte[:coupure])] if groupe else []
+                debut = position - largeur(avant)
+            else:
+                debut = position
+            debut = max(debut, x)
+            suite = (x, caractere) if caractere else None
+        placements.append((debut, groupe, suite))
+        x = debut + mesure
+    if x > pdf.w - 2:  # Word accepte un taquet dans la marge de droite, pas hors de la feuille
+        return False
+    y = pdf.get_y() + espace
+    if y + hauteur > pdf.h - pdf.b_margin:
+        pdf.add_page()
+        y = pdf.t_margin
+    for debut, groupe, suite in placements:
+        if suite is not None and groupe:
+            choisir(groupe[0].copie(""))
+            pdf.char_vpos = "LINE"
+            un = pdf.get_string_width(suite[1]) or 1
+            nombre = int((debut - suite[0] - un / 2) / un)
+            if nombre > 0:
+                pdf.set_text_color(*_couleur(groupe[0].couleur))
+                pdf.set_xy(debut - nombre * un - un / 2, y)
+                pdf.cell(nombre * un, hauteur, suite[1] * nombre)
+        position = debut
+        for m in groupe:
+            choisir(m)
+            mesure = pdf.get_string_width(m.texte)
+            pdf.set_text_color(*_couleur(m.couleur))
+            pdf.set_xy(position, y)
+            pdf.cell(mesure, hauteur, m.texte, link=m.lien or "")
+            position += mesure
+    pdf.char_vpos = "LINE"
+    pdf.set_text_color(0)
+    pdf.set_xy(pdf.l_margin, y + hauteur)
+    return True
 
 
 def _ecrire_image(pdf, image: Image) -> None:
@@ -587,31 +907,6 @@ def _hauteur_zone(blocs: list[Bloc], polices: "_PolicesPdf") -> float:
     return total
 
 
-def _ecrire_entetes(pdf, polices: "_PolicesPdf", page: Page) -> None:
-    """En-tête et pied de page sur chaque page, une fois le nombre de pages connu."""
-    total = pdf.pages_count
-    pdf.set_auto_page_break(False)
-    for numero in range(1, total + 1):
-        pdf.page = numero
-        premiere = numero == 1 and page.premiere_differente
-        for blocs, en_haut in ((page.entete_premiere if premiere else page.entete, True),
-                               (page.pied_premiere if premiere else page.pied, False)):
-            if not blocs:
-                continue
-            blocs = [_avec_numeros(b, numero, total) for b in blocs]
-            pdf.set_top_margin(min(page.entete_marge, page.haut))  # le texte peut monter jusque-là
-            if en_haut:
-                pdf.set_y(page.entete_marge)
-            else:
-                pdf.set_y(max(page.hauteur / 2,
-                              page.hauteur - page.pied_marge - _hauteur_zone(blocs, polices)))
-            precedent = None
-            for bloc in blocs:
-                espace = _espace_avant(bloc, precedent, polices) if precedent is not None else 0
-                _ecrire_bloc(pdf, polices, bloc, espace)
-                precedent = bloc
-
-
 MM_PAR_POINT = 25.4 / 72
 
 
@@ -625,7 +920,7 @@ def _espace_avant(bloc: Bloc, precedent: Bloc | None, polices: "_PolicesPdf") ->
         en_cours = apres.apres if apres is not None and precedent is not None else 0
         points = 0.0
         for espace_avant, espace_apres, fixe, simple, police in (avant.vides if avant else []):
-            points += max(en_cours, espace_avant)
+            points += en_cours + espace_avant if avant.cumul else max(en_cours, espace_avant)
             points += fixe if fixe is not None else simple * polices.hauteur(police)
             en_cours = espace_apres
         if avant is None:
@@ -633,6 +928,8 @@ def _espace_avant(bloc: Bloc, precedent: Bloc | None, polices: "_PolicesPdf") ->
         if (apres is not None and not avant.vides and avant.style == apres.style
                 and (avant.contextuel or apres.contextuel)):
             return 0  # « ne pas ajouter d'espace entre paragraphes du même style »
+        if avant.cumul:
+            return (points + en_cours + avant.avant) * MM_PAR_POINT
         return (points + max(en_cours, avant.avant)) * MM_PAR_POINT
     if precedent is None:
         return 0
@@ -663,8 +960,11 @@ def _positions_puce(reglages: Espacement, largeur_symbole: float) -> tuple[float
 
 def _ecrire_texte(pdf, polices: _PolicesPdf, morceaux: Ligne, taille: float,
                   alignement: str | None, espace: float, titre: bool = False,
-                  puce: Puce | None = None, espacement: Espacement | None = None) -> None:
-    """Un paragraphe : chaque morceau garde sa police, sa taille et sa couleur."""
+                  puce: Puce | None = None, espacement: Espacement | None = None,
+                  colonnes=None) -> None:
+    """Un paragraphe : chaque morceau garde sa police, sa taille, sa couleur, sa position
+    (exposant, indice) et son lien. Avec colonnes, il s'ajoute au flux sur plusieurs colonnes."""
+    morceaux = [m.copie(m.texte.replace("\t", " ")) if "\t" in m.texte else m for m in morceaux]
     premier = morceaux[0] if morceaux else Morceau("")
     options = {"text_align": _ALIGN_PDF.get(alignement or "", "LEFT"), "top_margin": espace}
     reglages = (puce.espacement if puce is not None else espacement) or None
@@ -691,16 +991,21 @@ def _ecrire_texte(pdf, polices: _PolicesPdf, morceaux: Ligne, taille: float,
         else:
             options.update(indent=6 + 6 * min(puce.niveau, 4), bullet_string=symbole,
                            bullet_r_margin=2.5)
-    with pdf.text_columns(line_height=interligne) as colonnes:
-        with colonnes.paragraph(**options) as paragraphe:
-            for m in morceaux:
-                # Un titre sans taille précisée vient d'un HTML ou d'un ODT simple : en gras.
-                gras = m.gras or (titre and m.taille is None)
-                style = ("B" if gras else "") + ("I" if m.italique else "")
-                style += "U" if m.souligne else ""
-                pdf.set_font(polices.famille(m.police), style, m.taille or taille)
-                pdf.set_text_color(*_couleur(m.couleur))
-                paragraphe.write(m.texte)
+    def remplir(paragraphe) -> None:
+        for m in morceaux:
+            pdf.set_font(polices.famille(m.police), _style_pdf(m, titre), m.taille or taille)
+            pdf.set_text_color(*_couleur(m.couleur))
+            pdf.char_vpos = _POSITIONS_PDF.get(m.position or "", "LINE")
+            paragraphe.write(m.texte, link=m.lien)
+        pdf.char_vpos = "LINE"
+
+    if colonnes is not None:
+        with colonnes.paragraph(line_height=interligne, **options) as paragraphe:
+            remplir(paragraphe)
+        return
+    with pdf.text_columns(line_height=interligne) as bloc_texte:
+        with bloc_texte.paragraph(**options) as paragraphe:
+            remplir(paragraphe)
     pdf.set_text_color(0)
 
 

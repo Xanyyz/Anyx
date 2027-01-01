@@ -18,6 +18,7 @@ from .doc_modele import (
     Image,
     Ligne,
     Morceau,
+    Note,
     Page,
     Paragraphe,
     Puce,
@@ -32,6 +33,8 @@ A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 V = "urn:schemas-microsoft-com:vml"
 WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_LIENS_SURS = ("http://", "https://", "mailto:")
 EMU_PAR_MM = 36000
 
 
@@ -83,9 +86,11 @@ def lire_avec_page(chemin, image_verifiee) -> tuple[list[Bloc], Page | None]:
     lecteur = _Lecteur(document, image_verifiee)
     corps = document.element.body
     lecteur.conteneur(corps)
+    page = lecteur.sections(corps)
+    lecteur.notes_de_fin()
     while lecteur.blocs and isinstance(lecteur.blocs[-1], SautDePage):
         lecteur.blocs.pop()  # un saut tout à la fin ne ferait qu'une page blanche
-    return lecteur.blocs, lecteur.page(corps)
+    return lecteur.blocs, page
 
 
 def _points(valeur: str | None) -> float | None:
@@ -109,6 +114,14 @@ class _Lecteur:
         self.vides_en_attente: list = []  # les lignes vides avant le prochain bloc
         self.champs: list[dict] = []  # les champs ouverts : { PAGE }, { NUMPAGES }…
         self.dans_zone = False  # en train de lire un en-tête ou un pied de page
+        self.fins_de_section: list[tuple[object, SautDePage | None, bool]] = []
+        self.notes_xml = self._notes_xml(document)
+        self.notes_en_attente: list[Note] = []  # appelées, pas encore rangées dans un bloc
+        self.notes_fin: list[Note] = []  # les notes de fin, en fin de document
+        self.compte_notes = {"footnote": 0, "endnote": 0}
+        self.numero_note: str | None = None  # pendant la lecture d'une note : son numéro
+        self.zones_texte: list[Bloc] = []  # le texte des zones de texte du paragraphe
+        self._zones: dict[str, list[Bloc]] = {}
         self._lire_styles(document)
         self.tabulation = self._tabulation(document)
         self.compatibilite = self._compatibilite(document)
@@ -156,6 +169,10 @@ class _Lecteur:
         taille = _val(rpr.find(_w("sz")))
         if taille and taille.isdigit():
             proprietes["taille"] = int(taille) / 2  # en demi-points dans le fichier
+        position = _val(rpr.find(_w("vertAlign")))
+        if position:
+            proprietes["position"] = {"superscript": "exposant", "subscript": "indice"}.get(
+                position)
         couleur = _val(rpr.find(_w("color")))
         if couleur and re.fullmatch(r"[0-9A-Fa-f]{6}", couleur) and couleur.upper() != "000000":
             proprietes["couleur"] = couleur.upper()
@@ -245,39 +262,89 @@ class _Lecteur:
         contextuel = _vrai(ppr.find(_w("contextualSpacing")))
         if contextuel is not None:
             resultat["contextuel"] = contextuel
+        taquets = ppr.find(_w("tabs"))
+        if taquets is not None:
+            poses, effaces = [], []
+            for taquet in taquets.findall(_w("tab")):
+                position = _points(_val(taquet, "pos"))
+                genre = _val(taquet) or "left"
+                if position is None:
+                    continue
+                if genre == "clear":
+                    effaces.append(position)
+                elif genre in _TAQUETS:
+                    suite = {"dot": ".", "middleDot": "·", "hyphen": "-", "underscore": "_",
+                             "heavy": "_"}.get(_val(taquet, "leader") or "", "")
+                    poses.append((position, _TAQUETS[genre], suite))
+            resultat["taquets"], resultat["effaces"] = poses, effaces
         return resultat
 
     def _espacement(self, style: str | None, ppr, liste: tuple[str, int] | None) -> Espacement:
         """Réglages du document, puis du style, puis du niveau de liste, puis du paragraphe."""
         valeurs = dict(self.defauts_espace)
-        for etape in self._chaine(style):
-            valeurs.update(etape["espace"])
+        taquets: dict[float, tuple[float, str, str]] = {}
+        etapes = [etape["espace"] for etape in self._chaine(style)]
         if liste is not None:
             niveaux = self.listes.get(liste[0]) or {}
             reglage = niveaux.get(liste[1]) or niveaux.get(0)
             if reglage is not None:
-                valeurs.update(reglage["espace"])
-        valeurs.update(self._espace_ppr(ppr))
-        return Espacement(style=style or "", **valeurs)
+                etapes.append(reglage["espace"])
+        for etape in [self.defauts_espace, *etapes, self._espace_ppr(ppr)]:
+            etape = dict(etape)
+            for position in etape.pop("effaces", []):
+                taquets.pop(position, None)
+            for taquet in etape.pop("taquets", []):
+                taquets[taquet[0]] = taquet
+            valeurs.update(etape)
+        valeurs.pop("taquets", None)
+        valeurs.pop("effaces", None)
+        return Espacement(style=style or "", taquets=sorted(taquets.values()), **valeurs)
 
-    def page(self, corps) -> Page | None:
-        """Format et marges de la dernière section, en millimètres."""
-        section = corps.find(_w("sectPr"))
+    def sections(self, corps) -> Page | None:
+        """Le format de la première section. Chaque section suivante commence par un saut de
+        page qui porte son propre format ; une section « continue » ne coupe pas la page."""
+        finales = [*self.fins_de_section, (corps.find(_w("sectPr")), None, False)]
+        pages: list[Page | None] = []
+        references: dict[tuple[str, str], str] = {}  # une section reprend ceux d'avant
+        for section, _saut, _manuel in finales:
+            pages.append(self.page(section, references, pages[-1] if pages else None))
+        for index, (_section, saut, manuel) in enumerate(self.fins_de_section):
+            suivante = finales[index + 1][0]
+            continue_ = suivante is not None and _val(suivante.find(_w("type"))) == "continuous"
+            if saut is None:
+                continue
+            if continue_ and not manuel:
+                self.blocs.remove(saut)
+            elif pages[index + 1] is not None:
+                saut.page = pages[index + 1]
+        return pages[0]
+
+    def page(self, section, references: dict | None = None,
+             precedente: Page | None = None) -> Page | None:
+        """Format, marges, colonnes, en-tête et pied d'une section, en millimètres."""
         if section is None:
             return None
+        references = references if references is not None else {}
         taille, marges = section.find(_w("pgSz")), section.find(_w("pgMar"))
+        base = precedente or Page()
 
         def mm(element, attribut: str, defaut: float) -> float:
             valeur = _points(_val(element, attribut)) if element is not None else None
             return round(valeur / 72 * 25.4, 2) if valeur and valeur > 0 else defaut
 
-        page = Page(mm(taille, "w", 210), mm(taille, "h", 297), mm(marges, "top", 22),
-                    mm(marges, "bottom", 22), mm(marges, "left", 25), mm(marges, "right", 25),
-                    mm(marges, "header", 12.5), mm(marges, "footer", 12.5))
+        page = Page(mm(taille, "w", base.largeur), mm(taille, "h", base.hauteur),
+                    mm(marges, "top", base.haut), mm(marges, "bottom", base.bas),
+                    mm(marges, "left", base.gauche), mm(marges, "right", base.droite),
+                    mm(marges, "header", base.entete_marge), mm(marges, "footer", base.pied_marge))
         utile = (page.largeur - page.gauche - page.droite, page.hauteur - page.haut - page.bas)
         if min(utile) < 20:
             return None  # des marges qui ne laissent pas de place : on garde la page habituelle
-        references: dict[tuple[str, str], str] = {}
+        colonnes = section.find(_w("cols"))
+        nombre = _val(colonnes, "num") if colonnes is not None else None
+        if nombre and nombre.isdigit() and 1 < int(nombre) <= 6:
+            page.colonnes = int(nombre)
+            espace = _points(_val(colonnes, "space"))
+            page.entre_colonnes = espace * 25.4 / 72 if espace is not None else 12.5
         for genre in ("header", "footer"):
             for reference in section.findall(_w(f"{genre}Reference")):
                 lien = reference.get(f"{{{R}}}id")
@@ -293,6 +360,12 @@ class _Lecteur:
 
     def _zone(self, lien: str | None) -> list[Bloc]:
         """Les blocs d'un en-tête ou d'un pied de page."""
+        if lien in self._zones:
+            return self._zones[lien]
+        self._zones[lien or ""] = self._lire_zone(lien)
+        return self._zones[lien or ""]
+
+    def _lire_zone(self, lien: str | None) -> list[Bloc]:
         partie = self.part.related_parts.get(lien) if lien else None
         element = getattr(partie, "element", None)
         if element is None:
@@ -409,10 +482,11 @@ class _Lecteur:
                 contenu = enfant.find(_w("sdtContent"))
                 self.conteneur(contenu if contenu is not None else enfant)
 
-    def _saut(self) -> None:
+    def _saut(self) -> SautDePage | None:
         if self.blocs and not isinstance(self.blocs[-1], SautDePage):
             self.blocs.append(SautDePage())
         self.vides_en_attente = []  # des lignes vides en bas d'une page ne décalent rien
+        return self.blocs[-1] if self.blocs else None
 
     def paragraphe(self, p) -> None:
         ppr = p.find(_w("pPr"))
@@ -434,8 +508,10 @@ class _Lecteur:
                     self._paragraphe(morceaux, images if index == len(parties) - 1 else [],
                                      ppr, style, texte_du_style, index == 0)
         section = ppr.find(_w("sectPr")) if ppr is not None else None
-        if section is not None and _val(section.find(_w("type"))) != "continuous":
-            self._saut()  # la fin d'une section : la suivante commence sur une autre page
+        if section is not None and not self.dans_zone:
+            # La fin d'une section. Sa suite dira si elle commence sur une autre page.
+            deja = bool(self.blocs) and isinstance(self.blocs[-1], SautDePage)
+            self.fins_de_section.append((section, self._saut(), deja))
 
     def _paragraphe(self, morceaux: Ligne, images: list[Image], ppr, style: str | None,
                     texte_du_style: dict, premier: bool) -> None:
@@ -460,6 +536,7 @@ class _Lecteur:
             image.alignement = alignement
             if not morceaux:  # une image seule : les espacements du paragraphe sont les siens
                 image.espacement = espacement
+        avant = len(self.blocs)
         if morceaux:
             niveau_titre = self._niveau_titre(ppr, style)
             puce = self._puce(*liste) if liste else None
@@ -472,7 +549,11 @@ class _Lecteur:
                                        espacement))
             else:
                 self.blocs.append(Paragraphe(morceaux, alignement, espacement))
+        if len(self.blocs) > avant and self.notes_en_attente:
+            self.blocs[-1].notes, self.notes_en_attente = self.notes_en_attente, []
         self.blocs += images
+        self.blocs += self.zones_texte
+        self.zones_texte = []
 
     def _niveau_titre(self, ppr, style: str | None) -> int | None:
         plan = _val(ppr.find(_w("outlineLvl"))) if ppr is not None else None
@@ -500,7 +581,13 @@ class _Lecteur:
                     modele = contenu[0] if contenu else Morceau("", *self._apparence(herite))
                     contenu = [modele.copie(jeton)]
                 resultat += contenu
-            elif balise in (_w("hyperlink"), _w("smartTag"), _w("ins"),
+            elif balise == _w("hyperlink"):
+                contenu = self.morceaux(enfant, herite, images)
+                adresse = self._adresse(enfant.get(f"{{{R}}}id"))
+                resultat += [m.copie(m.texte) for m in contenu]
+                for morceau in resultat[len(resultat) - len(contenu):]:
+                    morceau.lien = adresse
+            elif balise in (_w("smartTag"), _w("ins"),
                             _w("customXml"), _w("moveTo"), _w("bdo"), _w("dir")):
                 resultat += self.morceaux(enfant, herite, images)
             elif balise == _w("sdt"):
@@ -543,8 +630,21 @@ class _Lecteur:
                 code = _val(enfant, "char") or ""
                 if re.fullmatch(r"[0-9A-Fa-f]{1,5}", code):
                     textes.append(symbole_lisible(chr(int(code, 16))))
-            elif balise in (_w("drawing"), _w("pict"), _w("object")) and images is not None:
-                images += self._images(enfant)
+            elif balise == f"{{{MC}}}AlternateContent":
+                # Le même dessin en deux versions : la récente si elle est là, sinon l'ancienne.
+                choix = enfant.find(f"{{{MC}}}Choice")
+                version = choix if choix is not None and len(choix) else enfant.find(
+                    f"{{{MC}}}Fallback")
+                for dessin in version if version is not None else []:
+                    self._dessin(dessin, images)
+            elif balise in (_w("drawing"), _w("pict"), _w("object")):
+                self._dessin(enfant, images)
+            elif balise in (_w("footnoteReference"), _w("endnoteReference")):
+                textes.append(self._appel_de_note(enfant, balise == _w("endnoteReference")))
+                morceau.position = morceau.position or "exposant"
+            elif balise in (_w("footnoteRef"), _w("endnoteRef")) and self.numero_note:
+                textes.append(self.numero_note)  # le numéro, au début du texte de la note
+                morceau.position = morceau.position or "exposant"
         texte = "".join(textes)
         if (morceau.police or "").lower() in _POLICES_SYMBOLES:
             # Symbol et Wingdings rangent leurs dessins sur des codes privés : on les traduit,
@@ -556,7 +656,104 @@ class _Lecteur:
     def _apparence(proprietes: dict) -> tuple:
         return (proprietes.get("gras", False), proprietes.get("italique", False),
                 proprietes.get("souligne", False), proprietes.get("police"),
-                proprietes.get("taille"), proprietes.get("couleur"))
+                proprietes.get("taille"), proprietes.get("couleur"), proprietes.get("position"))
+
+    def _adresse(self, lien: str | None) -> str | None:
+        """L'adresse d'un lien, seulement vers le Web ou une adresse e-mail."""
+        relation = self.part.rels.get(lien) if lien else None
+        adresse = getattr(relation, "target_ref", None) if relation is not None else None
+        if relation is None or not relation.is_external or not isinstance(adresse, str):
+            return None
+        adresse = adresse.strip()
+        return adresse if adresse.lower().startswith(_LIENS_SURS) and len(adresse) < 2000 else None
+
+    def _dessin(self, dessin, images: list | None) -> None:
+        """Une image, ou une zone de texte : son texte suit le paragraphe, dans un cadre de la
+        largeur de la zone."""
+        if images is not None:
+            images += self._images(dessin)
+        if self.dans_zone:
+            return
+        for contenu in dessin.iter(_w("txbxContent")):
+            if any(a.tag == _w("txbxContent") for a in contenu.iterancestors()):
+                continue  # une zone dans une zone : lue avec la première
+            sauve = self.blocs, self.vides_en_attente, self.zones_texte
+            self.blocs, self.vides_en_attente, self.zones_texte = [], [], []
+            try:
+                self.conteneur(contenu)
+                lus = [b for b in self.blocs if not isinstance(b, SautDePage)]
+            finally:
+                self.blocs, self.vides_en_attente, self.zones_texte = sauve
+            texte: Ligne = []
+            for bloc in lus:
+                if isinstance(bloc, Titre | Paragraphe | Puce) and bloc.morceaux:
+                    texte += ([Morceau("\n")] if texte else []) + bloc.morceaux
+            if not texte:
+                self.zones_texte += lus  # seulement des images ou des tableaux
+                continue
+            cadre = Tableau([[nettoyer(texte)]], bordures=_zone_bordee(dessin))
+            taille = _taille_dessin(dessin) or _taille_forme(contenu)
+            if taille:
+                cadre.largeurs = [taille[0]]
+            self.zones_texte.append(cadre)
+
+    def _notes_xml(self, document) -> dict[str, dict[str, object]]:
+        """Les notes de bas de page et de fin, par numéro interne."""
+        from docx.oxml import parse_xml
+
+        notes: dict[str, dict[str, object]] = {"footnote": {}, "endnote": {}}
+        for relation in document.part.rels.values():
+            genre = relation.reltype.rsplit("/", 1)[-1][:-1]  # footnotes -> footnote
+            if genre not in notes or relation.is_external:
+                continue
+            try:
+                racine = parse_xml(relation.target_part.blob)
+            except Exception:  # noqa: BLE001, S112 - des notes illisibles n'empêchent rien
+                continue
+            for note in racine.findall(_w(genre)):
+                if (_val(note, "type") or "normal") == "normal":
+                    notes[genre][_val(note, "id") or ""] = note
+        return notes
+
+    def _appel_de_note(self, reference, de_fin: bool) -> str:
+        """Le numéro affiché là où la note est appelée ; la note est lue et gardée."""
+        genre = "endnote" if de_fin else "footnote"
+        self.compte_notes[genre] += 1
+        rang = self.compte_notes[genre]
+        numero = _romain(rang).lower() if de_fin else str(rang)
+        note = self.notes_xml[genre].get(_val(reference, "id") or "")
+        if note is None or self.numero_note is not None:
+            return numero
+        sauve_champs, self.champs, self.numero_note = self.champs, [], numero
+        try:
+            paragraphes = []
+            for p in note.iter(_w("p")):
+                ppr = p.find(_w("pPr"))
+                style = _val(ppr.find(_w("pStyle"))) if ppr is not None else None
+                style = style if style in self.styles else self.defaut_paragraphe
+                ligne = nettoyer(self.morceaux(p, self._texte_du_style(style), None))
+                if ligne:
+                    paragraphes.append(ligne)
+        finally:
+            self.champs, self.numero_note = sauve_champs, None
+        (self.notes_fin if de_fin else self.notes_en_attente).append(Note(numero, paragraphes))
+        return numero
+
+    def notes_de_fin(self) -> None:
+        """Les notes de fin, à la fin du document, après un trait."""
+        if self.notes_en_attente:  # appelées dans un tableau : rangées dans le dernier bloc
+            for bloc in reversed(self.blocs):
+                if isinstance(bloc, Titre | Paragraphe | Puce):
+                    bloc.notes += self.notes_en_attente
+                    break
+            self.notes_en_attente = []
+        if self.notes_fin:
+            self.blocs.append(Paragraphe([Morceau("Notes", gras=True)]))
+            for note in self.notes_fin:
+                for index, ligne in enumerate(note.paragraphes or [[]]):
+                    if index == 0 and not (ligne and ligne[0].texte.startswith(note.numero)):
+                        ligne = [Morceau(note.numero, position="exposant"), Morceau(" "), *ligne]
+                    self.blocs.append(Paragraphe(ligne))
 
     def _jeton(self, code: str) -> str:
         """Dans un en-tête ou un pied : { PAGE } et { NUMPAGES } deviennent des numéros."""
@@ -653,6 +850,10 @@ class _Lecteur:
             self.blocs.append(tableau)
 
 
+_TAQUETS = {"left": "gauche", "start": "gauche", "center": "centre", "right": "droite",
+            "end": "droite", "decimal": "decimal"}
+
+
 def _couper_pages(morceaux: Ligne) -> list[Ligne]:
     """Coupe le paragraphe à chaque saut de page (« \\f »)."""
     parties: list[Ligne] = [[]]
@@ -701,6 +902,27 @@ def _bordures(element) -> dict | None:
     return cotes
 
 
+def _zone_bordee(dessin) -> bool:
+    """Une zone de texte a un cadre, sauf si son dessin dit qu'il n'y en a pas."""
+    for forme in dessin.iter(f"{{{V}}}rect", f"{{{V}}}shape", f"{{{V}}}roundrect"):
+        if (forme.get("stroked") or "").lower() in ("f", "false"):
+            return False
+    for trait in dessin.iter(f"{{{A}}}ln"):
+        if trait.find(f"{{{A}}}noFill") is not None:
+            return False
+    return True
+
+
+def _taille_forme(contenu) -> tuple[float, float] | None:
+    """La taille d'une ancienne zone de texte (VML), d'après la forme qui la contient."""
+    for ancetre in contenu.iterancestors():
+        if ancetre.tag.startswith(f"{{{V}}}"):
+            styles = dict(re.findall(r"([\w-]+)\s*:\s*([\d.]+)pt", ancetre.get("style") or ""))
+            if "width" in styles and "height" in styles:
+                return float(styles["width"]) * 25.4 / 72, float(styles["height"]) * 25.4 / 72
+    return None
+
+
 def _taille_dessin(dessin) -> tuple[float, float] | None:
     """La taille d'une image dans la page, en millimètres."""
     etendue = dessin.find(f"{{{WP}}}extent")
@@ -709,7 +931,7 @@ def _taille_dessin(dessin) -> tuple[float, float] | None:
         if largeur and hauteur and largeur.isdigit() and hauteur.isdigit() and int(largeur):
             return int(largeur) / EMU_PAR_MM, int(hauteur) / EMU_PAR_MM
         return None
-    for forme in dessin.iter(f"{{{V}}}shape"):  # les anciennes images : « width:120pt »
+    for forme in dessin.iter(f"{{{V}}}shape", f"{{{V}}}rect"):  # les anciennes : « width:120pt »
         styles = dict(re.findall(r"([\w-]+)\s*:\s*([\d.]+)pt", forme.get("style") or ""))
         if "width" in styles and "height" in styles:
             return float(styles["width"]) * 25.4 / 72, float(styles["height"]) * 25.4 / 72
