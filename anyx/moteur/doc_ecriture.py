@@ -11,9 +11,11 @@ from pathlib import Path
 from .doc_modele import (
     Bloc,
     Code,
+    Espacement,
     Image,
     Ligne,
     Morceau,
+    Page,
     Paragraphe,
     Puce,
     Tableau,
@@ -382,6 +384,7 @@ class _PolicesPdf:
     def __init__(self, pdf, blocs: list[Bloc]):
         self.pdf = pdf
         self.familles: dict[str, str] = {}
+        self.hauteurs: dict[str, float] = {"Texte": 1.15, "Code": 1.17}
         for style, fichier in _TEXTE.items():
             pdf.add_font("Texte", style, _POLICES / fichier)
         for style, fichier in _CODE.items():
@@ -417,7 +420,12 @@ class _PolicesPdf:
         except Exception:  # noqa: BLE001 - une police que fpdf2 ne sait pas lire : Arial
             logging.getLogger(__name__).info("Police %s illisible : Arial à la place", nom)
             return "Texte"
+        self.hauteurs[famille] = polices.hauteur_de_ligne(fichiers[""])
         return famille
+
+    def hauteur(self, nom: str | None) -> float:
+        """Hauteur d'une ligne « simple » de cette police, en multiple de sa taille."""
+        return self.hauteurs.get(self.famille(nom), 1.15)
 
 
 def _police_principale(blocs: list[Bloc]) -> str | None:
@@ -434,24 +442,27 @@ def _police_principale(blocs: list[Bloc]) -> str | None:
     return max(comptes, key=comptes.__getitem__) if comptes else None
 
 
-def ecrire_pdf(blocs: list[Bloc], chemin: Path, titre: str) -> None:
+def ecrire_pdf(blocs: list[Bloc], chemin: Path, titre: str, page: Page | None = None) -> None:
     from fpdf import FPDF
 
-    pdf = FPDF(format="A4", unit="mm")
-    pdf.set_margins(25, 22, 25)
-    pdf.set_auto_page_break(True, margin=22)
+    page = page or Page()
+    pdf = FPDF(format=(page.largeur, page.hauteur), unit="mm")
+    pdf.set_margins(page.gauche, page.haut, page.droite)
+    pdf.set_auto_page_break(True, margin=page.bas)
     pdf.set_title(titre)
     pdf.set_creator("Anyx")
     polices = _PolicesPdf(pdf, blocs)
+    pdf.c_margin = 0  # le texte commence pile à la marge, comme dans Word
     pdf.add_page()
     precedent = None
     for bloc in blocs:
-        espace = _espace_avant(bloc, precedent)
+        espace = _espace_avant(bloc, precedent, polices)
         if isinstance(bloc, Titre):
             _ecrire_texte(pdf, polices, bloc.morceaux, _TAILLES_TITRE[min(bloc.niveau, 6)],
-                          bloc.alignement, espace, titre=True)
+                          bloc.alignement, espace, titre=True, espacement=bloc.espacement)
         elif isinstance(bloc, Paragraphe):
-            _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace)
+            _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
+                          espacement=bloc.espacement)
         elif isinstance(bloc, Puce):
             _ecrire_texte(pdf, polices, bloc.morceaux, TAILLE_TEXTE, bloc.alignement, espace,
                           puce=bloc)
@@ -471,7 +482,28 @@ def ecrire_pdf(blocs: list[Bloc], chemin: Path, titre: str) -> None:
     pdf.output(str(chemin))
 
 
-def _espace_avant(bloc: Bloc, precedent: Bloc | None) -> float:
+MM_PAR_POINT = 25.4 / 72
+
+
+def _espace_avant(bloc: Bloc, precedent: Bloc | None, polices: "_PolicesPdf") -> float:
+    """En millimètres. Avec les réglages de Word : entre deux paragraphes, Word garde le plus
+    grand de l'espace après le premier et de l'espace avant le second, et chaque ligne vide
+    entre eux compte pour une ligne. Sinon, des espacements simples."""
+    avant: Espacement | None = getattr(bloc, "espacement", None)
+    apres: Espacement | None = getattr(precedent, "espacement", None)
+    if avant is not None or apres is not None:
+        en_cours = apres.apres if apres is not None and precedent is not None else 0
+        points = 0.0
+        for espace_avant, espace_apres, fixe, simple, police in (avant.vides if avant else []):
+            points += max(en_cours, espace_avant)
+            points += fixe if fixe is not None else simple * polices.hauteur(police)
+            en_cours = espace_apres
+        if avant is None:
+            return (points + en_cours) * MM_PAR_POINT
+        if (apres is not None and not avant.vides and avant.style == apres.style
+                and (avant.contextuel or apres.contextuel)):
+            return 0  # « ne pas ajouter d'espace entre paragraphes du même style »
+        return (points + max(en_cours, avant.avant)) * MM_PAR_POINT
     if precedent is None:
         return 0
     if isinstance(bloc, Puce) and isinstance(precedent, Puce):
@@ -487,19 +519,49 @@ def _couleur(code: str | None) -> tuple[int, int, int]:
     return int(code[0:2], 16), int(code[2:4], 16), int(code[4:6], 16)
 
 
+def _positions_puce(reglages: Espacement, largeur_symbole: float) -> tuple[float, float]:
+    """(début du symbole, début du texte), en points depuis la marge, comme Word les place :
+    le symbole au retrait de première ligne, puis une tabulation jusqu'au retrait du texte
+    s'il est plus loin, sinon jusqu'au taquet par défaut suivant."""
+    debut = max(0.0, reglages.gauche + reglages.premiere_ligne)
+    fin_symbole = debut + largeur_symbole
+    if reglages.suspendu > 0 and reglages.gauche > fin_symbole:
+        return debut, reglages.gauche
+    pas = reglages.tabulation or 36.0
+    return debut, (int(fin_symbole // pas) + 1) * pas
+
+
 def _ecrire_texte(pdf, polices: _PolicesPdf, morceaux: Ligne, taille: float,
                   alignement: str | None, espace: float, titre: bool = False,
-                  puce: Puce | None = None) -> None:
+                  puce: Puce | None = None, espacement: Espacement | None = None) -> None:
     """Un paragraphe : chaque morceau garde sa police, sa taille et sa couleur."""
     premier = morceaux[0] if morceaux else Morceau("")
     options = {"text_align": _ALIGN_PDF.get(alignement or "", "LEFT"), "top_margin": espace}
+    reglages = (puce.espacement if puce is not None else espacement) or None
+    interligne = INTERLIGNE
+    if reglages is not None:
+        taille_base = max((m.taille or taille for m in morceaux), default=taille)
+        if reglages.interligne_pt:
+            interligne = reglages.interligne_pt / taille_base
+        else:  # comme Word : la hauteur naturelle de la police, fois l'interligne choisi
+            interligne = reglages.interligne * polices.hauteur(premier.police)
+        if puce is None:
+            options.update(indent=reglages.gauche * MM_PAR_POINT,
+                           first_line_indent=reglages.premiere_ligne * MM_PAR_POINT)
     if puce is not None:
         # Le symbole prend la police et la couleur du début de l'élément, comme dans Word.
         pdf.set_font(polices.famille(premier.police), "", premier.taille or taille)
         pdf.set_text_color(*_couleur(premier.couleur))
-        options.update(indent=6 + 6 * min(puce.niveau, 4), bullet_string=_puce_texte(puce),
-                       bullet_r_margin=2.5)
-    with pdf.text_columns(line_height=INTERLIGNE) as colonnes:
+        symbole = _puce_texte(puce)
+        largeur = pdf.get_string_width(symbole)
+        if reglages is not None:
+            debut, texte = _positions_puce(reglages, largeur / MM_PAR_POINT)
+            options.update(indent=texte * MM_PAR_POINT, bullet_string=symbole,
+                           bullet_r_margin=max(0.5, (texte - debut) * MM_PAR_POINT - largeur))
+        else:
+            options.update(indent=6 + 6 * min(puce.niveau, 4), bullet_string=symbole,
+                           bullet_r_margin=2.5)
+    with pdf.text_columns(line_height=interligne) as colonnes:
         with colonnes.paragraph(**options) as paragraphe:
             for m in morceaux:
                 # Un titre sans taille précisée vient d'un HTML ou d'un ODT simple : en gras.

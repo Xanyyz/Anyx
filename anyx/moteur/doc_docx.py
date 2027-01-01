@@ -8,7 +8,19 @@ réglages du document, puis style du paragraphe, puis style du texte, puis le te
 
 import re
 
-from .doc_modele import Bloc, Image, Ligne, Morceau, Paragraphe, Puce, Tableau, Titre, nettoyer
+from .doc_modele import (
+    Bloc,
+    Espacement,
+    Image,
+    Ligne,
+    Morceau,
+    Page,
+    Paragraphe,
+    Puce,
+    Tableau,
+    Titre,
+    nettoyer,
+)
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -53,12 +65,24 @@ def symbole_lisible(texte: str) -> str:
 
 
 def lire(chemin, image_verifiee) -> list[Bloc]:
+    return lire_avec_page(chemin, image_verifiee)[0]
+
+
+def lire_avec_page(chemin, image_verifiee) -> tuple[list[Bloc], Page | None]:
+    """Les blocs du document, et le format de sa page (None s'il n'est pas indiqué)."""
     import docx  # chargé seulement quand un DOCX est converti
 
     document = docx.Document(str(chemin))
     lecteur = _Lecteur(document, image_verifiee)
     lecteur.conteneur(document.element.body)
-    return lecteur.blocs
+    return lecteur.blocs, lecteur.page(document.element.body)
+
+
+def _points(valeur: str | None) -> float | None:
+    """Word compte en vingtièmes de point (« twips »)."""
+    if valeur is None or not re.fullmatch(r"-?\d+", valeur):
+        return None
+    return int(valeur) / 20
 
 
 class _Lecteur:
@@ -71,7 +95,10 @@ class _Lecteur:
         self.defaut_paragraphe: str | None = None
         self.defauts_texte: dict = {}
         self.defaut_alignement: str | None = None
+        self.defauts_espace: dict = {}
+        self.vides_en_attente: list = []  # les lignes vides avant le prochain bloc
         self._lire_styles(document)
+        self.tabulation = self._tabulation(document)
         self.listes = self._lire_listes()
         self.compteurs: dict[str, list[int]] = {}
         self._cache_texte: dict[str, dict] = {}
@@ -128,8 +155,10 @@ class _Lecteur:
         defauts = racine.find(_w("docDefaults"))
         if defauts is not None:
             self.defauts_texte = self._texte_rpr(defauts.find(f"{_w('rPrDefault')}/{_w('rPr')}"))
-            jc = defauts.find(f"{_w('pPrDefault')}/{_w('pPr')}/{_w('jc')}")
+            ppr_defaut = defauts.find(f"{_w('pPrDefault')}/{_w('pPr')}")
+            jc = ppr_defaut.find(_w("jc")) if ppr_defaut is not None else None
             self.defaut_alignement = _ALIGNEMENTS.get(_val(jc) or "")
+            self.defauts_espace = self._espace_ppr(ppr_defaut)
         for style in racine.findall(_w("style")):
             identifiant = style.get(_w("styleId")) or ""
             ppr = style.find(_w("pPr"))
@@ -142,9 +171,84 @@ class _Lecteur:
                 "jc": _val(ppr.find(_w("jc"))) if ppr is not None else None,
                 "plan": _val(ppr.find(_w("outlineLvl"))) if ppr is not None else None,
                 "liste": self._numpr(numpr),
+                "espace": self._espace_ppr(ppr),
             }
             if style.get(_w("type")) == "paragraph" and style.get(_w("default")) in ("1", "true"):
                 self.defaut_paragraphe = identifiant
+
+    @staticmethod
+    def _tabulation(document) -> float:
+        """Écart entre les taquets de tabulation par défaut, en points (1,25 cm en France)."""
+        try:
+            reglage = document.settings.element.find(_w("defaultTabStop"))
+        except (KeyError, AttributeError, NotImplementedError):
+            return 36.0
+        valeur = _points(_val(reglage))
+        return valeur if valeur and valeur > 0 else 36.0
+
+    @staticmethod
+    def _espace_ppr(ppr) -> dict:
+        """Espacements et retraits écrits dans un <w:pPr>, sans l'héritage."""
+        resultat: dict = {}
+        if ppr is None:
+            return resultat
+        espacement = ppr.find(_w("spacing"))
+        if espacement is not None:
+            for cle, attribut in (("avant", "before"), ("apres", "after")):
+                if _vrai_attribut(espacement, attribut + "Autospacing"):
+                    resultat[cle] = 14.0  # « automatique » : ce que fait Word
+                elif (valeur := _points(_val(espacement, attribut))) is not None:
+                    resultat[cle] = max(0.0, valeur)
+            ligne = _val(espacement, "line")
+            if ligne and ligne.isdigit() and int(ligne) > 0:
+                if (_val(espacement, "lineRule") or "auto") == "auto":
+                    resultat["interligne"], resultat["interligne_pt"] = int(ligne) / 240, None
+                else:  # « exactement » ou « au moins » : en points
+                    resultat["interligne_pt"] = int(ligne) / 20
+        retrait = ppr.find(_w("ind"))
+        if retrait is not None:
+            gauche = _points(_val(retrait, "left") or _val(retrait, "start"))
+            if gauche is not None:
+                resultat["gauche"] = gauche
+            if (suspendu := _points(_val(retrait, "hanging"))) is not None:
+                resultat["suspendu"], resultat["premiere_ligne"] = suspendu, -suspendu
+            elif (premiere := _points(_val(retrait, "firstLine"))) is not None:
+                resultat["premiere_ligne"], resultat["suspendu"] = premiere, 0.0
+        contextuel = _vrai(ppr.find(_w("contextualSpacing")))
+        if contextuel is not None:
+            resultat["contextuel"] = contextuel
+        return resultat
+
+    def _espacement(self, style: str | None, ppr, liste: tuple[str, int] | None) -> Espacement:
+        """Réglages du document, puis du style, puis du niveau de liste, puis du paragraphe."""
+        valeurs = dict(self.defauts_espace)
+        for etape in self._chaine(style):
+            valeurs.update(etape["espace"])
+        if liste is not None:
+            niveaux = self.listes.get(liste[0]) or {}
+            reglage = niveaux.get(liste[1]) or niveaux.get(0)
+            if reglage is not None:
+                valeurs.update(reglage["espace"])
+        valeurs.update(self._espace_ppr(ppr))
+        return Espacement(style=style or "", **valeurs)
+
+    def page(self, corps) -> Page | None:
+        """Format et marges de la dernière section, en millimètres."""
+        section = corps.find(_w("sectPr"))
+        if section is None:
+            return None
+        taille, marges = section.find(_w("pgSz")), section.find(_w("pgMar"))
+
+        def mm(element, attribut: str, defaut: float) -> float:
+            valeur = _points(_val(element, attribut)) if element is not None else None
+            return round(valeur / 72 * 25.4, 2) if valeur and valeur > 0 else defaut
+
+        page = Page(mm(taille, "w", 210), mm(taille, "h", 297), mm(marges, "top", 22),
+                    mm(marges, "bottom", 22), mm(marges, "left", 25), mm(marges, "right", 25))
+        utile = (page.largeur - page.gauche - page.droite, page.hauteur - page.haut - page.bas)
+        if min(utile) < 20:
+            return None  # des marges qui ne laissent pas de place : on garde la page habituelle
+        return page
 
     def _chaine(self, identifiant: str | None) -> list[dict]:
         """Le style et ses parents, du plus lointain au plus proche."""
@@ -197,6 +301,7 @@ class _Lecteur:
                     "format": _val(niveau.find(_w("numFmt"))) or "decimal",
                     "texte": _val(niveau.find(_w("lvlText"))) or "",
                     "debut": int(debut) if debut.lstrip("-").isdigit() else 1,
+                    "espace": self._espace_ppr(niveau.find(_w("pPr"))),  # retraits de la puce
                 }
             abstraits[abstrait.get(_w("abstractNumId")) or ""] = niveaux
         listes = {}
@@ -252,22 +357,37 @@ class _Lecteur:
         style = _val(ppr.find(_w("pStyle"))) if ppr is not None else None
         style = style if style in self.styles else self.defaut_paragraphe
         images: list[Image] = []
-        morceaux = nettoyer(self.morceaux(p, self._texte_du_style(style), images))
+        texte_du_style = self._texte_du_style(style)
+        morceaux = nettoyer(self.morceaux(p, texte_du_style, images))
+        liste = self._numpr(ppr.find(_w("numPr")) if ppr is not None else None)
+        liste = liste or self._reglage(style, "liste")
+        liste = liste if liste and liste[0] != "0" else None
+        espacement = self._espacement(style, ppr, liste)
+        if not morceaux and not images:
+            # Une ligne vide : Word lui donne la hauteur d'une ligne, plus ses espacements.
+            marque = self._texte_rpr(ppr.find(_w("rPr")) if ppr is not None else None)
+            taille = marque.get("taille") or texte_du_style.get("taille") or 11
+            police = marque.get("police") or texte_du_style.get("police")
+            self.vides_en_attente.append((espacement.avant, espacement.apres,
+                                          espacement.interligne_pt,
+                                          taille * espacement.interligne, police))
+            return
+        espacement.vides, self.vides_en_attente = self.vides_en_attente, []
         if morceaux:
             jc = _val(ppr.find(_w("jc"))) if ppr is not None else None
             jc = jc or self._reglage(style, "jc")
             alignement = _ALIGNEMENTS.get(jc or "", None) if jc else self.defaut_alignement
             niveau_titre = self._niveau_titre(ppr, style)
-            liste = self._numpr(ppr.find(_w("numPr")) if ppr is not None else None)
-            liste = liste or self._reglage(style, "liste")
-            puce = self._puce(*liste) if liste and liste[0] != "0" else None
+            puce = self._puce(*liste) if liste else None
             if niveau_titre:
-                self.blocs.append(Titre(niveau_titre, morceaux, alignement))
+                self.blocs.append(Titre(niveau_titre, morceaux, alignement, espacement))
             elif puce is not None:
                 numero, symbole = puce
-                self.blocs.append(Puce(morceaux, liste[1], numero, symbole, alignement))
+                espacement.tabulation = self.tabulation
+                self.blocs.append(Puce(morceaux, liste[1], numero, symbole, alignement,
+                                       espacement))
             else:
-                self.blocs.append(Paragraphe(morceaux, alignement))
+                self.blocs.append(Paragraphe(morceaux, alignement, espacement))
         self.blocs += images
 
     def _niveau_titre(self, ppr, style: str | None) -> int | None:
@@ -365,6 +485,10 @@ class _Lecteur:
                 tableau.lignes.append(cellules)
         if tableau.lignes:
             self.blocs.append(tableau)
+
+
+def _vrai_attribut(element, nom: str) -> bool:
+    return _val(element, nom) in ("1", "true", "on")
 
 
 def _formater(valeur: int, format_numero: str) -> str:

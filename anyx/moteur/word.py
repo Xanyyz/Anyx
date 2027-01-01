@@ -1,12 +1,15 @@
 """Microsoft Word, s'il est installé : des PDF identiques à ceux que Word ferait lui-même.
 
 Un seul Word caché sert toute une série de documents, car le lancer coûte plusieurs secondes.
-Il est fermé à la fin de la conversion. Ce n'est jamais le Word où la personne travaille :
+Il est même préparé dès qu'un document arrive dans la liste, pendant que la personne choisit
+ses formats : la conversion est alors presque immédiate. Il est fermé à la fin de la
+conversion, ou après 5 minutes sans conversion. Ce n'est jamais le Word où la personne travaille :
 Windows en lance toujours un à part pour un programme. Word ouvre chaque document en lecture
 seule, sans macros, sans question à l'écran. S'il échoue ou ne répond plus, Anyx arrête son
 Word à lui, et le document passe par LibreOffice ou par Python.
 """
 
+import atexit
 import ctypes
 import json
 import logging
@@ -29,10 +32,29 @@ SCRIPT = Path(__file__).with_name("word.ps1")
 DELAI_DEMARRAGE = 60  # secondes pour que Word s'ouvre
 DELAI_DOCUMENT = 120  # secondes par document
 DELAI_FERMETURE = 15
+DELAI_INACTIF = 300  # un Word préparé mais inutilisé se ferme au bout de 5 minutes
 
 _verrou = threading.Lock()
 _session: "_Session | None" = None
 _en_panne = False  # Word n'a pas démarré : on ne réessaie pas pendant cette série
+_minuteur: threading.Timer | None = None
+_preparation: threading.Thread | None = None
+_abandon = threading.Event()  # fermer() interrompt une préparation en cours
+
+
+class _Interruption:
+    """Comme un Controle : une préparation s'arrête dès que fermer() est appelée."""
+
+    def verifier(self) -> None:
+        if _abandon.is_set():
+            raise Annulation
+
+
+def _prendre_verrou(controle: Controle | None) -> None:
+    """Attend le verrou, qu'une préparation en cours peut garder quelques secondes."""
+    while not _verrou.acquire(timeout=0.1):
+        if controle is not None:
+            controle.verifier()
 
 
 def powershell() -> Path:
@@ -50,10 +72,71 @@ def disponible() -> bool:
     return powershell().is_file() and SCRIPT.is_file()
 
 
+def prechauffer() -> None:
+    """Prépare Word en arrière-plan, sans attendre. Sans effet s'il est déjà prêt ou absent."""
+    global _preparation
+    if not disponible() or _en_panne or (_session is not None and _session.vivante()):
+        return
+    if _preparation is not None and _preparation.is_alive():
+        return
+    _preparation = threading.Thread(target=_preparer, name="anyx-word-preparation", daemon=True)
+    _preparation.start()
+
+
+def _preparer() -> None:
+    global _session, _en_panne
+    with _verrou:
+        if _en_panne or (_session is not None and _session.vivante()) or _abandon.is_set():
+            return
+        try:
+            session = _Session.demarrer(_Interruption())
+        except Annulation:
+            return  # fermée pendant qu'elle s'ouvrait : demarrer() a déjà arrêté Word
+        if session is None:
+            _en_panne = True
+            return
+        _session = session
+        essai = _fichier_echauffement()
+        try:
+            reponse = session.demander({"echauffement": True, "cible": str(essai)},
+                                       _Interruption())
+        except Annulation:
+            session.tuer()
+            _session = None
+            return
+        finally:
+            essai.unlink(missing_ok=True)
+        if reponse is None:
+            session.tuer()
+            _session = None
+            return
+        _relancer_minuteur()
+    journal.info("Word est prêt")
+
+
+def _fichier_echauffement() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    dossier = Path(base) / "Anyx"
+    dossier.mkdir(parents=True, exist_ok=True)
+    return dossier / f"word-echauffement-{os.getpid()}.pdf"
+
+
+def _relancer_minuteur() -> None:
+    global _minuteur
+    if _minuteur is not None:
+        _minuteur.cancel()
+    _minuteur = threading.Timer(DELAI_INACTIF, fermer)
+    _minuteur.daemon = True
+    _minuteur.start()
+
+
 def convertir_pdf(source: Path, cible: Path, ecran: bool, controle: Controle) -> None:
     """Écrit le PDF de source dans cible. ErreurConversion("conversion_impossible") sinon."""
     global _session, _en_panne
-    with _verrou:
+    _prendre_verrou(controle)
+    try:
+        if _minuteur is not None:
+            _minuteur.cancel()  # Word sert : il ne se fermera qu'à la fin de la série
         if _en_panne:
             raise ErreurConversion("conversion_impossible")
         if _session is None or not _session.vivante():
@@ -77,12 +160,18 @@ def convertir_pdf(source: Path, cible: Path, ecran: bool, controle: Controle) ->
         if reponse != "ok":
             journal.warning("Word n'a pas converti %s : %s", source.name, reponse[:500])
             raise ErreurConversion("conversion_impossible")
+    finally:
+        _verrou.release()
 
 
 def fermer() -> None:
-    """Fin de la série : Word se ferme. La série suivante pourra de nouveau essayer Word."""
+    """Fin de la série, ou Word inutilisé : il se ferme. Il pourra de nouveau servir ensuite."""
     global _session, _en_panne
+    _abandon.set()  # une préparation en cours s'arrête tout de suite et rend le verrou
     with _verrou:
+        _abandon.clear()
+        if _minuteur is not None:
+            _minuteur.cancel()
         session, _session, _en_panne = _session, None, False
     if session is not None:
         session.fermer()
@@ -97,7 +186,7 @@ class _Session:
         threading.Thread(target=self._lire, name="anyx-word", daemon=True).start()
 
     @classmethod
-    def demarrer(cls, controle: Controle) -> "_Session | None":
+    def demarrer(cls, controle: Controle | None) -> "_Session | None":
         commande = [str(powershell()), "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
                     "Bypass", "-File", str(SCRIPT)]
         try:
@@ -123,7 +212,7 @@ class _Session:
     def vivante(self) -> bool:
         return self.processus.poll() is None
 
-    def demander(self, demande: dict, controle: Controle) -> str | None:
+    def demander(self, demande: dict, controle: Controle | None) -> str | None:
         """Une ligne de JSON en ASCII : les accents des chemins ne dépendent d'aucun encodage."""
         try:
             self.processus.stdin.write(json.dumps(demande).encode("ascii") + b"\n")
@@ -137,10 +226,11 @@ class _Session:
             self._lignes.put(ligne.decode("utf-8", "replace").strip())
         self._lignes.put(None)  # PowerShell s'est arrêté
 
-    def _attendre(self, delai: float, controle: Controle) -> str | None:
+    def _attendre(self, delai: float, controle: Controle | None) -> str | None:
         fin = time.monotonic() + delai
         while time.monotonic() < fin:
-            controle.verifier()  # « Annuler » : on arrête Word sans attendre la fin du document
+            if controle is not None:
+                controle.verifier()  # « Annuler » : Word est arrêté sans finir le document
             try:
                 return self._lignes.get(timeout=0.1)
             except queue.Empty:
@@ -220,3 +310,6 @@ def arreter_word(pid: int, lance_apres: float) -> bool:
         return bool(_kernel32.TerminateProcess(processus, 1))
     finally:
         _kernel32.CloseHandle(processus)
+
+
+atexit.register(fermer)  # Anyx se ferme : son Word aussi

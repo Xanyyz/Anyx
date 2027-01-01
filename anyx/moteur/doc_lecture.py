@@ -22,6 +22,7 @@ from .doc_modele import (
     Image,
     Ligne,
     Morceau,
+    Page,
     Paragraphe,
     Puce,
     Tableau,
@@ -381,10 +382,14 @@ def lire_html(chemin: Path) -> list[Bloc]:
 
 
 def lire_docx(chemin: Path) -> list[Bloc]:
+    return lire_docx_avec_page(chemin)[0]
+
+
+def lire_docx_avec_page(chemin: Path) -> tuple[list[Bloc], Page | None]:
     from . import doc_docx
 
     try:
-        return doc_docx.lire(chemin, image_verifiee)
+        return doc_docx.lire_avec_page(chemin, image_verifiee)
     except (zipfile.BadZipFile, KeyError, ValueError) as erreur:
         raise ErreurConversion("abime") from erreur
 

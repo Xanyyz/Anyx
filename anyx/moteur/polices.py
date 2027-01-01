@@ -187,3 +187,28 @@ def fichiers_famille(nom: str) -> dict[str, Path]:
         trouves = {**_famille_office(nom), **trouves}
     return {style: chemin for style, chemin in trouves.items()
             if chemin.is_file() and _contours_truetype(chemin)}
+
+
+@cache
+def hauteur_de_ligne(chemin: Path) -> float:
+    """Hauteur d'une ligne simple, en multiple de la taille, comme Word la calcule.
+    Une police récente (Aptos) demande qu'on lise ses mesures typographiques
+    (drapeau USE_TYPO_METRICS) ; sinon Word prend les mesures Windows, plus l'interligne
+    externe que la police prévoit au-delà (Arial, Times)."""
+    from fontTools.ttLib import TTFont, TTLibError
+
+    try:
+        with TTFont(str(chemin), lazy=True) as police:
+            unites = police["head"].unitsPerEm
+            os2, hhea = police["OS/2"], police["hhea"]
+            if os2.fsSelection & (1 << 7):
+                hauteur = os2.sTypoAscender - os2.sTypoDescender + os2.sTypoLineGap
+            else:
+                windows = os2.usWinAscent + os2.usWinDescent
+                externe = hhea.lineGap - (windows - (hhea.ascent - hhea.descent))
+                hauteur = windows + max(0, externe)
+    except (TTLibError, OSError, KeyError, AttributeError):
+        return 1.15
+    if not unites or hauteur <= 0:
+        return 1.15
+    return hauteur / unites

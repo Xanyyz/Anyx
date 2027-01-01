@@ -117,3 +117,47 @@ def test_docx_protege_par_mot_de_passe_message_clair(tmp_path):
     moteur = Moteur(lambda: str(tmp_path), lambda *_: None)
     assert moteur.ajouter([str(protege)])["refuses"] == [
         {"code": "document_protege", "nom": "secret.docx"}]
+
+
+@pytest.mark.avec_word
+@pytest.mark.skipif(not word.disponible(), reason="Word non installé")
+def test_word_prepare_des_l_ajout_puis_conversion_rapide(tmp_path, sortie_dossier):
+    from anyx.moteur.file_attente import Moteur
+    from tests.test_moteur import Notifications
+
+    notes = Notifications()
+    moteur = Moteur(lambda: str(sortie_dossier), notes)
+    moteur.ajouter([str(creer_docx_aptos(tmp_path / "cours.docx"))])  # Word se prépare
+    assert word._preparation is not None
+    word._preparation.join(60)
+    assert word._session is not None and word._session.vivante()
+    debut = time.monotonic()
+    moteur.convertir([{"id": f["id"], "cible": "PDF"} for f in moteur.liste()], "moyenne")
+    assert notes.fin.wait(60)
+    assert time.monotonic() - debut < 8  # au lieu d'une vingtaine de secondes
+    assert (sortie_dossier / "cours.pdf").stat().st_size > 0
+    assert words_d_anyx() == []  # fermé à la fin de la série
+
+
+@pytest.mark.avec_word
+@pytest.mark.skipif(not word.disponible(), reason="Word non installé")
+def test_word_prepare_mais_inutilise_se_ferme(monkeypatch):
+    monkeypatch.setattr(word, "DELAI_INACTIF", 1)
+    word.prechauffer()
+    word._preparation.join(60)
+    assert words_d_anyx(attente=0) != []  # prêt
+    assert words_d_anyx(attente=20) == []  # puis fermé, personne ne s'en est servi
+
+
+def test_pas_de_preparation_pour_un_autre_format(tmp_path, monkeypatch):
+    from anyx.moteur import documents
+    from anyx.moteur.file_attente import Moteur
+
+    appels: list[str] = []
+    monkeypatch.setattr(documents.word, "prechauffer", lambda: appels.append("word"))
+    moteur = Moteur(lambda: str(tmp_path), lambda *_: None)
+    (tmp_path / "note.txt").write_text("bonjour", encoding="utf-8")
+    moteur.ajouter([str(tmp_path / "note.txt")])  # un TXT : Word ne sert à rien
+    assert appels == []
+    moteur.ajouter([str(creer_docx_aptos(tmp_path / "cours.docx"))])
+    assert appels == ["word"]

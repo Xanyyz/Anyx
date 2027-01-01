@@ -2,6 +2,7 @@
 #
 # Un seul Word sert toute une série de documents : le lancer coûte plusieurs secondes.
 # Les demandes arrivent une par ligne, en JSON : {"source": "...", "cible": "...", "ecran": false}
+# ou {"echauffement": true, "cible": "..."} : un PDF vide, pour que Word charge tout à l'avance.
 # Les chemins restent des données, jamais du code. Réponses, une ligne chacune :
 #   pret <numéro du Word lancé, ou 0>   une fois Word ouvert
 #   ok                                  le PDF est écrit
@@ -44,8 +45,12 @@ try {
         $document = $null
         try {
             $demande = $ligne | ConvertFrom-Json
-            $document = $word.Documents.OpenNoRepairDialog([string]$demande.source, $false, $true,
-                $false, $faux, $faux, $false, $faux, $faux, $sans, $sans, $false)
+            if ($demande.echauffement) {
+                $document = $word.Documents.Add()
+            } else {
+                $document = $word.Documents.OpenNoRepairDialog([string]$demande.source, $false,
+                    $true, $false, $faux, $faux, $false, $faux, $faux, $sans, $sans, $false)
+            }
             $optimiser = 0                                  # pour l'impression
             if ($demande.ecran) { $optimiser = 1 }          # plus léger, pour l'écran
             # 17 : PDF. Sans les propriétés du document (nom de l'auteur...).

@@ -32,16 +32,51 @@ ALIGNEMENTS = ("centre", "droite", "justifie")  # None : à gauche
 
 
 @dataclass
+class Espacement:
+    """Les espacements d'un paragraphe, en points, tels que Word les a réglés.
+    Absents (None sur le bloc), l'écrivain choisit des espacements simples."""
+
+    avant: float = 0
+    apres: float = 0
+    interligne: float = 1.0  # multiple de l'interligne simple
+    interligne_pt: float | None = None  # interligne fixe, en points, s'il est imposé
+    gauche: float = 0  # retrait du texte
+    suspendu: float = 0  # une puce se place à gauche - suspendu
+    premiere_ligne: float = 0  # retrait de la première ligne (négatif : suspendu)
+    style: str = ""
+    contextuel: bool = False  # pas d'espace entre deux paragraphes du même style
+    # Les lignes vides juste avant : (avant, après, hauteur fixe ou None, taille × interligne,
+    # police), en points.
+    vides: list[tuple[float, float, float | None, float, str | None]] = field(
+        default_factory=list)
+    tabulation: float = 36.0  # taquets par défaut : après une puce, le texte va au suivant
+
+
+@dataclass
+class Page:
+    """Format et marges de la page, en millimètres."""
+
+    largeur: float = 210
+    hauteur: float = 297
+    haut: float = 22
+    bas: float = 22
+    gauche: float = 25
+    droite: float = 25
+
+
+@dataclass
 class Titre:
     niveau: int  # 1 à 6
     morceaux: Ligne
     alignement: str | None = None
+    espacement: Espacement | None = None
 
 
 @dataclass
 class Paragraphe:
     morceaux: Ligne
     alignement: str | None = None
+    espacement: Espacement | None = None
 
 
 @dataclass
@@ -53,6 +88,7 @@ class Puce:
     numero: int | None = None  # None : liste à puces
     symbole: str | None = None  # affiché devant : « o », « - », « a) »… Sinon « • » ou « 1. »
     alignement: str | None = None
+    espacement: Espacement | None = None
 
 
 @dataclass

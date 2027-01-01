@@ -9,13 +9,15 @@ from docx.shared import Pt, RGBColor
 
 _W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 _LISTE = f"""<w:abstractNum {_W} w:abstractNumId="90">
-  <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl>
+  <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/>
+    <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>
   <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="o"/>
+    <w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr>
     <w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:lvl>
 </w:abstractNum>"""
 _NUMEROS = f"""<w:abstractNum {_W} w:abstractNumId="91">
   <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/>
-    <w:lvlText w:val="%1)"/></w:lvl>
+    <w:lvlText w:val="%1)"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>
 </w:abstractNum>"""
 
 
@@ -63,6 +65,10 @@ def creer_docx_cours(chemin: Path) -> Path:
     bleu.font.color.rgb = RGBColor(0x1F, 0x4E, 0xE0)
     paragraphe.add_run(" avec ")
     paragraphe.add_run("désinhibition").bold = True
+    document.add_paragraph()  # une ligne vide, comme dans le cours de l'ami
     document.add_heading("Lobe orbitofrontal", level=1)
+    document.add_paragraph("Un paragraphe assez long pour passer à la ligne : on va observer deux "
+                           "types de modifications comportementales, un profil hyperactif avec "
+                           "désinhibition et excitation, et un profil pseudo-dépressif.")
     document.save(chemin)
     return chemin

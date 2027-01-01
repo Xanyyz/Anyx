@@ -1,4 +1,5 @@
-"""Sans Word ni LibreOffice : polices, tailles, couleurs, alignements et puces sont gardés."""
+"""Sans Word ni LibreOffice : polices, tailles, couleurs, alignements, puces, espacements
+et format de page sont gardés."""
 
 import re
 
@@ -6,7 +7,7 @@ import pypdfium2 as pdfium
 import pytest
 
 from anyx.moteur import doc_docx, doc_ecriture, doc_lecture, documents, polices
-from anyx.moteur.doc_modele import Morceau, Paragraphe, Puce, Titre
+from anyx.moteur.doc_modele import Espacement, Morceau, Paragraphe, Puce, Titre
 from tests.exemples_docx import creer_docx_cours
 from tests.test_cas_limites import lancer
 
@@ -34,7 +35,7 @@ def test_docx_lu_avec_polices_couleurs_alignement_et_puces(cours):
     apparences = [(m.texte.strip(), m.gras, m.couleur) for m in lesion.morceaux]
     assert ("hyperactif", False, "1F4EE0") in apparences
     assert ("désinhibition", True, None) in apparences
-    section = blocs[-1]
+    section = next(b for b in blocs if isinstance(b, Titre))
     assert isinstance(section, Titre) and section.niveau == 1
     assert section.morceaux[0].couleur is not None  # le bleu du style « Titre 1 »
 
@@ -132,3 +133,81 @@ def test_symboles_de_word_traduits():
 ])
 def test_numeros_de_liste(valeur, format_numero, attendu):
     assert doc_docx._formater(valeur, format_numero) == attendu
+
+
+# --- Espacements et page, comme Word les met -------------------------------------------------
+
+def test_page_et_espacements_lus(cours):
+    blocs, page = doc_lecture.lire_docx_avec_page(cours)
+    # Le modèle de python-docx : format Lettre US, marges de 2,54 cm et 3,17 cm.
+    assert (round(page.largeur, 1), round(page.hauteur, 1)) == (215.9, 279.4)
+    assert (round(page.haut, 1), round(page.gauche, 2)) == (25.4, 31.75)
+    lesion = next(b for b in blocs if isinstance(b, Paragraphe) and b.morceaux[0].texte == "Lésion")
+    assert (lesion.espacement.apres, lesion.espacement.interligne) == (10, 1.15)
+    puce = next(b for b in blocs if isinstance(b, Puce))
+    assert (puce.espacement.gauche, puce.espacement.suspendu) == (36, 18)
+    section = next(b for b in blocs if isinstance(b, Titre))
+    assert section.espacement.avant == 24
+    assert len(section.espacement.vides) == 1  # la ligne vide juste avant le titre
+
+
+class _Hauteurs:
+    def hauteur(self, _police):
+        return 1.0
+
+
+def _ecart(precedent, bloc):
+    millimetres = doc_ecriture._espace_avant(bloc, precedent, _Hauteurs())
+    return round(millimetres / doc_ecriture.MM_PAR_POINT, 3)
+
+
+def test_word_garde_le_plus_grand_des_deux_espaces():
+    haut = Paragraphe([Morceau("a")], espacement=Espacement(apres=10))
+    assert _ecart(haut, Paragraphe([Morceau("b")], espacement=Espacement(avant=6))) == 10
+    assert _ecart(haut, Paragraphe([Morceau("b")], espacement=Espacement(avant=24))) == 24
+    # Une ligne vide (11 pt, interligne 1) : après 10, la ligne, puis le plus grand de 10 et 24.
+    vide = Espacement(avant=24, vides=[(0, 10, None, 11, None)])
+    assert _ecart(haut, Paragraphe([Morceau("b")], espacement=vide)) == 10 + 11 + 24
+    # « Ne pas ajouter d'espace entre paragraphes du même style »
+    liste = Espacement(apres=10, style="Liste", contextuel=True)
+    assert _ecart(Puce([Morceau("a")], espacement=liste),
+                  Puce([Morceau("b")], espacement=Espacement(style="Liste", contextuel=True))) == 0
+
+
+def test_hauteur_de_ligne_comme_word():
+    arial = polices.fichiers_famille("Arial")
+    if not arial:
+        pytest.skip("Arial n'est pas sur ce PC")
+    assert polices.hauteur_de_ligne(arial[""]) == pytest.approx(1.15, abs=0.01)
+    aptos = polices.fichiers_famille("Aptos")
+    if aptos:  # Aptos demande ses mesures typographiques
+        assert polices.hauteur_de_ligne(aptos[""]) == pytest.approx(1.221, abs=0.01)
+
+
+def _positions(chemin, reperes):
+    with pdfium.PdfDocument(chemin) as pdf:
+        page = pdf[0]
+        texte, hauteur = page.get_textpage(), page.get_height()
+        tout = texte.get_text_range()
+        resultat = {}
+        for repere in reperes:
+            gauche, _bas, _droite, haut = texte.get_charbox(tout.index(repere))
+            resultat[repere] = (gauche * 25.4 / 72, (hauteur - haut) * 25.4 / 72)
+        return resultat, (page.get_width() * 25.4 / 72, hauteur * 25.4 / 72)
+
+
+def test_pdf_par_python_place_le_texte_comme_word(cours, tmp_path):
+    blocs, page = doc_lecture.lire_docx_avec_page(cours)
+    pdf = tmp_path / "cours.pdf"
+    doc_ecriture.ecrire_pdf(blocs, pdf, "cours", page)
+    positions, format_page = _positions(pdf, ["Aphasie :", "L'hémisphère", "Lobe frontal", "Lésion",
+                                              "Lobe orbitofrontal"])
+    assert format_page == pytest.approx((215.9, 279.4), abs=0.2)
+    assert positions["Aphasie :"][0] == pytest.approx(31.75, abs=0.5)  # pile à la marge
+    assert positions["L'hémisphère"][0] == pytest.approx(31.75 + 12.7, abs=0.6)  # retrait 36 pt
+    assert positions["Lobe frontal"][0] == pytest.approx(31.75 + 25.4, abs=0.6)  # niveau 2
+    if polices.fichiers_famille("Aptos") and polices.fichiers_famille("Calibri"):
+        # Mesures relevées sur le PDF que Word fait du même document.
+        assert positions["Aphasie :"][1] == pytest.approx(35.5, abs=0.6)
+        assert positions["Lésion"][1] == pytest.approx(89.3, abs=0.6)
+        assert positions["Lobe orbitofrontal"][1] == pytest.approx(112.7, abs=0.6)

@@ -12,7 +12,7 @@ from .. import formats
 from ..modeles import MAX_FICHIERS, QUALITES, Annulation, ErreurConversion, Fichier
 from . import analyse, chemins, outils, sortie, veille
 from .controle import Controle
-from .documents import convertir_document, fin_de_serie
+from .documents import convertir_document, fin_de_serie, preparer
 from .images import convertir_image
 from .medias import convertir_media
 from .pdf import convertir_pdf
@@ -87,6 +87,8 @@ class Moteur:
                     continue
                 self._fichiers[fichier.id] = fichier
                 ajoutes.append(self._pour_interface(fichier))
+            nouveaux = [self._fichiers[f["id"]] for f in ajoutes]
+        preparer(nouveaux)  # Word se prépare pendant qu'on choisit les formats
         return {"ajoutes": ajoutes, "refuses": refuses, "en_trop": en_trop, "remplace": remplace}
 
     def _creer(self, chemin: Path) -> Fichier:

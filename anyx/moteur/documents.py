@@ -162,6 +162,13 @@ def _par_word(fichier: Fichier, temporaire: Path, qualite: str, controle: Contro
         sortie.supprimer(travail)
 
 
+def preparer(fichiers: list[Fichier]) -> None:
+    """Des documents arrivent dans la liste : Word se prépare s'ils iront vers PDF."""
+    if any(f.type == "document" and f.format_source in ("DOCX", "ODT")
+           and f.format_cible == "PDF" and not chemins.est_etendu(f.chemin) for f in fichiers):
+        word.prechauffer()
+
+
 def fin_de_serie() -> None:
     """Appelée quand toute la file est passée : le Word d'Anyx se ferme."""
     word.fermer()
@@ -174,8 +181,12 @@ _LECTEURS = {"TXT": doc_lecture.lire_txt, "HTML": doc_lecture.lire_html,
 
 
 def convertir_avec_python(fichier: Fichier, temporaire: Path) -> None:
+    page = None
     try:
-        blocs = _LECTEURS[fichier.format_source](fichier.chemin)
+        if fichier.format_source == "DOCX":  # Word indique aussi le format de sa page
+            blocs, page = doc_lecture.lire_docx_avec_page(fichier.chemin)
+        else:
+            blocs = _LECTEURS[fichier.format_source](fichier.chemin)
     except ErreurConversion:
         raise
     except Exception as erreur:  # un fichier mal formé peut faire échouer la bibliothèque
@@ -192,7 +203,7 @@ def convertir_avec_python(fichier: Fichier, temporaire: Path) -> None:
     elif cible == "ODT":
         doc_ecriture.ecrire_odt(blocs, temporaire)
     elif cible == "PDF":
-        doc_ecriture.ecrire_pdf(blocs, temporaire, titre)
+        doc_ecriture.ecrire_pdf(blocs, temporaire, titre, page)
     else:
         raise ErreurConversion("demande_invalide")
 
