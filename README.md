@@ -1,7 +1,5 @@
 # Anyx
 
-[![Tests](https://github.com/Xanyyz/Anyx/actions/workflows/tests.yml/badge.svg)](https://github.com/Xanyyz/Anyx/actions/workflows/tests.yml)
-
 Convertisseur de fichiers pour Windows. On dépose ses fichiers, on choisit le format sur la roue,
 et c'est converti, sans rien envoyer sur Internet.
 
